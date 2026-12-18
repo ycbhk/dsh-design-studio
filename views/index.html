@@ -212,6 +212,7 @@
       let selection = null;
       let textEditing = false;
       let lastEditAt = 0;
+      let lastStyleAt = 0;
 
       const invoke = (channel, payload) =>
         window.pluginBridge && window.pluginBridge.invoke
@@ -325,7 +326,10 @@
         selName.textContent = s.name || s.kind || "元素";
         selSel.textContent = s.selector || "";
         const text = String(s.text || "").replace(/\s+/g, " ").trim();
-        selText.textContent = text ? "「" + text.slice(0, 60) + "」" : "";
+        const overridden = s.override ? Object.keys(s.override).length : 0;
+        selText.textContent =
+          (text ? "「" + text.slice(0, 60) + "」" : "") +
+          (overridden ? (text ? " · " : "") + "已改 " + overridden + " 项样式" : "");
       }
 
       pickBtn.addEventListener("click", async () => {
@@ -432,7 +436,8 @@
         const changed =
           nextPicking !== picking ||
           nextEditing !== textEditing ||
-          (nextSelection && nextSelection.at) !== (selection && selection.at);
+          (nextSelection && nextSelection.at) !== (selection && selection.at) ||
+          JSON.stringify(nextSelection && nextSelection.override) !== JSON.stringify(selection && selection.override);
         picking = nextPicking;
         textEditing = nextEditing;
         selection = nextSelection;
@@ -446,6 +451,18 @@
             setStatus("已写回：" + clip(edit.before) + " → " + clip(edit.after));
           } else {
             showError("写回失败：" + (edit.error || ""));
+          }
+        }
+        // 样式写回结果（Agent 调 style_selection 后）：同样只在变的时候报一次
+        const style = state.lastStyle || null;
+        if (style && style.at !== lastStyleAt) {
+          lastStyleAt = style.at;
+          if (style.ok) {
+            showError("");
+            const count = style.styles ? Object.keys(style.styles).length : 0;
+            setStatus("已写回样式：" + clip(style.selector) + " 共 " + count + " 项");
+          } else {
+            showError("样式写回失败：" + (style.error || ""));
           }
         }
       }

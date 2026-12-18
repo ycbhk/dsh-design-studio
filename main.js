@@ -25,10 +25,12 @@ import path from "node:path";
 import { createHub } from "./lib/serve.js";
 import { parseTarget, urlFor } from "./lib/core.js";
 import { replaceNthText } from "./lib/text-edit.js";
+import { readStyleRule, upsertStyleRule } from "./lib/style-edit.js";
 
 const VIEW_ID = "studio";
 const TOOL_NAME = "preview_page";
 const SELECTION_TOOL_NAME = "read_selection";
+const STYLE_TOOL_NAME = "style_selection";
 
 let hub = null;
 let current = null; // { key, file, root, url, origin }
@@ -38,6 +40,7 @@ let selection = null; // 预览页里点选的元素（picker 的 picked 消息�
 let picking = false; // 点选模式是否开着
 let textEditing = false; // 页面里的就地改字模式是否开着
 let lastEdit = null; // 最近一次就地改字的写回结果 { at, ok, file?, before?, after?, error? }
+let lastStyle = null; // 最近一次样式写回的结果 { at, ok, file?, selector?, styles?, error? }
 
 function log(...args) {
   try {
@@ -68,6 +71,7 @@ function statePayload() {
     selection,
     textEditing,
     lastEdit,
+    lastStyle,
   };
 }
 
@@ -144,6 +148,7 @@ async function openTarget(input) {
     picking = false;
     textEditing = false;
     lastEdit = null;
+    lastStyle = null;
     lastError = "";
     log("opened", url);
     await rememberTarget(file);
@@ -155,21 +160,25 @@ async function openTarget(input) {
   }
 }
 
-/** 改字消息对应的源文件：优先用 href 里的页面路径（按预览根解析），退回当前打开的稿件 */
-function editedFile(msg) {
+/** 预览页报上来的 href（http://127.0.0.1:<port>/index.html）→ 本地文件绝对路径（按预览根解析） */
+function fileForHref(href) {
   const root = current && current.root;
-  const href = String((msg && msg.href) || "");
-  if (root && href) {
-    try {
-      const rel = decodeURIComponent(new URL(href).pathname).replace(/^\/+/, "");
-      const candidate = path.resolve(root, rel);
-      const back = path.relative(root, candidate);
-      if (back && !back.startsWith("..") && !path.isAbsolute(back) && fs.existsSync(candidate)) return candidate;
-    } catch {
-      /* 用下面的兜底 */
-    }
+  const url = String(href || "");
+  if (!root || !url) return "";
+  try {
+    const rel = decodeURIComponent(new URL(url).pathname).replace(/^\/+/, "");
+    const candidate = path.resolve(root, rel);
+    const back = path.relative(root, candidate);
+    if (back && !back.startsWith("..") && !path.isAbsolute(back) && fs.existsSync(candidate)) return candidate;
+  } catch {
+    /* 用下面的兜底 */
   }
-  return (current && current.file) || "";
+  return "";
+}
+
+/** 改字 / 改样式对应的源文件：优先 href，退回当前打开的稿件 */
+function editedFile(msg) {
+  return fileForHref(msg && msg.href) || (current && current.file) || "";
 }
 
 /** picker 报了就地改字（{ before, nth, after }）：在 HTML 文字里数到同一处换掉，写回源文件 */
@@ -220,6 +229,17 @@ function handlePageMessage(key, msg) {
       title: p.title || "",
       viewport: p.viewport || null,
     };
+    // 编辑器里看得到这个元素已经写过的覆盖样式（<style data-vision-edits> 里那一条）
+    const sourceFile = fileForHref(selection.href) || (current && current.file) || "";
+    if (sourceFile) {
+      selection.file = sourceFile;
+      try {
+        const rule = readStyleRule(fs.readFileSync(sourceFile, "utf8"), selection.selector);
+        if (rule) selection.override = rule;
+      } catch {
+        /* 读不到就算了 */
+      }
+    }
     picking = false;
     // 这边没有上游的元素操作条，点完就退出 picker 的选择态，让预览页恢复可交互
     if (hub) hub.postToPage(current.key, { dshDesign: 1, type: "cancel" });
@@ -331,6 +351,82 @@ async function executeSelectionTool(args, ctx) {
   return out;
 }
 
+function styleToolDescriptor() {
+  return {
+    name: STYLE_TOOL_NAME,
+    description:
+      "Write CSS overrides for the element the user picked in the Vision Studio preview into the design HTML file. The plugin keeps a <style data-vision-edits> block in <head> and upserts a rule for the element's selector, so calling it again merges into the same rule.",
+    risk: "low",
+    schema: {
+      type: "object",
+      properties: {
+        styles: {
+          type: "object",
+          description:
+            "CSS declarations to apply to the picked element, property → value (e.g. {\"background-color\": \"#2563eb\", \"font-size\": \"18px\"}). A null or empty value removes that property.",
+          additionalProperties: { type: ["string", "null"] },
+        },
+        important: {
+          type: "boolean",
+          description: "Add !important so the declarations win over the design's own rules. Defaults to true.",
+        },
+      },
+      required: ["styles"],
+    },
+    execute: executeStyleTool,
+  };
+}
+
+async function executeStyleTool(args, ctx) {
+  if (ctx && ctx.signal && ctx.signal.aborted) {
+    const error = new Error("style_selection aborted");
+    error.code = "TOOL_ABORTED";
+    throw error;
+  }
+  if (!selection) {
+    return {
+      ok: false,
+      error: "预览里还没有选中元素：让用户在「视界设计工作台」视图里点「点选」，再在预览页点一下要改的元素",
+    };
+  }
+  const styles = args && args.styles;
+  if (!styles || typeof styles !== "object" || Array.isArray(styles) || !Object.keys(styles).length) {
+    return {
+      ok: false,
+      error: 'styles 要是非空的「CSS 属性 → 值」对象，例如 {"background-color":"#2563eb"}',
+    };
+  }
+  const file = selection.file || fileForHref(selection.href) || (current && current.file) || "";
+  if (!file) {
+    lastStyle = { at: Date.now(), ok: false, error: "没有可写回的本地文件（只支持本地 HTML 文件预览）" };
+    return { ok: false, error: lastStyle.error };
+  }
+  try {
+    const html = fs.readFileSync(file, "utf8");
+    const out = upsertStyleRule(html, selection.selector, styles, { important: args.important !== false });
+    if (!out.ok) {
+      lastStyle = { at: Date.now(), ok: false, file, selector: selection.selector, error: out.error };
+      log("style edit skipped", out.error);
+      return { ok: false, error: out.error };
+    }
+    fs.writeFileSync(file, out.text, "utf8");
+    lastStyle = { at: Date.now(), ok: true, file, selector: out.selector, styles: out.styles };
+    selection = { ...selection, override: out.styles };
+    log("style written", path.basename(file), out.selector);
+    return { ok: true, file, selector: out.selector, styles: out.styles, url: current ? current.url : "" };
+  } catch (error) {
+    lastStyle = {
+      at: Date.now(),
+      ok: false,
+      file,
+      selector: selection.selector,
+      error: String((error && error.message) || error),
+    };
+    log("style write failed", lastStyle.error);
+    return { ok: false, error: lastStyle.error };
+  }
+}
+
 async function executePreviewTool(args, ctx) {
   if (ctx && ctx.signal && ctx.signal.aborted) {
     const error = new Error("preview_page aborted");
@@ -356,7 +452,7 @@ async function executePreviewTool(args, ctx) {
 }
 
 function registeredTools() {
-  return [toolDescriptor(), selectionToolDescriptor()];
+  return [toolDescriptor(), selectionToolDescriptor(), styleToolDescriptor()];
 }
 
 async function registerTools() {
@@ -412,6 +508,7 @@ export async function onUnload() {
   picking = false;
   textEditing = false;
   lastEdit = null;
+  lastStyle = null;
   log("unloaded");
 }
 
@@ -485,6 +582,7 @@ export async function onPanelInvoke(channel, payload) {
       picking = false;
       textEditing = false;
       lastEdit = null;
+      lastStyle = null;
       lastError = "";
       await rememberTarget("");
       return statePayload();

@@ -208,3 +208,29 @@
 - 没有并发保护：写回前不比对 `sig`，靠「第 `nth` 处文字还在」兜底；同名文字被同时改掉时可能写到另一处。
 
 验证：`studio-selftest.mjs` 65/65 —— 新增 `replaceNthText` 单测（第 n 次命中、越界报错、跳过 script/style、实体解码后匹配并再转义、空白折叠、替换文字转义、`textRuns` 跳过注释与 NO_TEXT 标签），以及 `edited` 经桥写进 HTML 文件、`lastEdit` 上报、找不到文字不写文件、`editing`/`editDone`/`vision.editText`/`vision.editTextCancel`/`ready` 复位。`PluginCheck` 仍只有 `net.local-domain` 与 `permission.high-risk` 两条警告（新增文件不需要新权限）。
+
+## 12. V0.5：样式写回（已落地）
+
+上游「调样式」是把改后的 CSS 写进元素原来的规则里，那一层（连同拖拽面板）在 DSH 宿主与它的侧栏里，这个仓库只有 picker 的预览应用端（`style` / `styleApply` / `styleMode` / `styleSel` 那批消息）。PI-Desktop 这边换一个思路：**覆盖层**。
+
+- `lib/style-edit.js`（新增，纯函数）：
+  - 文件 `<head>` 末尾维护一段 `<style data-vision-edits>`，每个选择器一条规则；只有这一段归插件管，原样式一个字节不动。
+  - `upsertStyleRule(html, selector, styles, { important = true })`：同选择器再次写回是合并（同名属性覆盖）；值为 `null` / `""` 删掉该属性；属性删空去掉整条规则，规则都没了就去掉整段样式块（等于恢复原样）。选「写块的位置」优先 `</head>` 之前，没有 `</head>` 就放到文件开头。注释行只在块内，解析时先去掉注释。
+  - 默认给值加 `!important`（覆盖层要压过设计稿自己的规则）；`important: false` 可关；值里已有 `!important` 不会重复加。
+  - 校验：属性名 `^(--[\w-]+|[a-z][\w-]*)$`；值里不许有 `; { } < >` 或换行（防止拼出任意规则）；选择器不许有 `{ } < > ;` 与注释符；长度上限。
+  - `readStyleRule(html, selector)` 读回某个选择器的覆盖（没写过返回 `null`）。
+- `main.js`：
+  - 新工具 `style_selection`（`risk: low`，宿主名 `plugin_local_vision_studio_style_selection`，schema `{ styles: object 必填, important?: boolean }`）：用当前 `selection.selector` 写回，返回 `{ ok, file, selector, styles(合并后), url }`；没选中时返回中文提示；非法输入返回原因且**不写文件**。结果记 `vision.state.lastStyle`。
+  - 点选（`picked`）时顺带把该元素已有的覆盖读进 `selection.override`（`read_selection` 的返回里就能看到当前写了哪些属性），并把源文件路径放进 `selection.file`。
+  - `fileForHref(href)` 从 `editedFile` 抽出来，改字与改样式共用：`href` 按预览根定位，兜底当前打开的稿件。
+- `views/index.html`：选中条末尾显示「已改 N 项样式」；Agent 调完 `style_selection` 后状态条报「已写回样式：<选择器> 共 N 项」，失败进错误条。
+
+限制与注意：
+
+- 只能改**本地 HTML 文件**；`localhost` 开发服务器（proxy 目标）没有源文件可写。
+- 是覆盖层不是原位改：设计稿自己的规则里看不到这些属性，但浏览器里效果是这些覆盖生效（带 `!important`、且块在 `<head>` 末尾）。把那段 `<style data-vision-edits>` 整段删掉即恢复原样。
+- 选择器来自 picker 的 `cssPath`（例如 `main.page > section.hero:nth-of-type(1) > button`），对结构变化敏感：改了 DOM 结构后旧规则可能不再命中。
+- 还没有视图侧的调样式面板（拖拽/取色）；`style_selection` 目前由 Agent 调用。上游 `styleMode` / `styleSel` / `style`（页面内实时预览）这批指令桥已经能下发，要做面板时直接接上即可。
+- 样式块不写进 `id` 选择器以外的伪类/媒体查询，也不支持一个选择器多条规则。
+
+验证：`studio-selftest.mjs` 83/83 —— 新增 `style_selection` 注册、无选中提示、写回后文件里 `<style data-vision-edits>` 位于 `</head>` 之前且带 `!important`、`lastStyle` 与 `selection.override` 上报、二次写回是合并不是叠加、`null`/`""` 删属性、删空后整段块消失且文件与原文一致、非法属性名/值/空对象被拒且文件不变；以及 `lib/style-edit.js` 的 8 组单测（建块、合并、已有 `!important` 不重复、删除、清空去块、读回、非法输入、无 `</head>` 时前置、第二个选择器加第二条规则）。`PluginCheck` 仍只有两条警告。

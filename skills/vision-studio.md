@@ -35,3 +35,12 @@ description: 用户要预览、查看或验证本地设计稿/HTML 时使用，�
 - `revealed: false` 表示宿主没有把视图切过来（例如没有可见会话）。把 `url` 告诉用户，让他在右侧工作面板手动打开「视界设计工作台」再粘贴路径。
 - 预览服务只监听回环地址，不对外暴露；插件清单已声明 `net.domains: ["127.0.0.1", "localhost"]`。
 - 上游 dsh-design-studio 的设计工作流（设计系统提取、对比、检查等工具）还没移植：需要时直接读插件目录的 `skills/ui-design/SKILL.md` 及其 `references/`。
+
+## 改选中元素的样式
+
+用户在视图里「点选」一个元素后，用 `plugin_local_vision_studio_style_selection`（按需工具，先 `ToolSearch("style_selection")` 激活）把 CSS 改动写进设计稿：
+
+- `styles`（必填）：`{"属性": "值"}`，例如 `{"background-color": "#2563eb", "font-size": "18px"}`；值给 `null` 或 `""` 表示删掉这个属性。
+- `important`（可选，默认 true）：给值加 `!important`，压过设计稿自带的样式。
+
+写回方式是覆盖层：插件在文件 `<head>` 末尾维护一段 `<style data-vision-edits>`，按元素选择器建/更新规则（重复调用是合并），预览随文件变化自动刷新。`read_selection` 的返回里 `selection.override` 就是当前已写的覆盖；想恢复原样，把这些属性逐个设成 `null` 即可（删空后整段块会被移除）。

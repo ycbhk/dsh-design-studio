@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.vision-studio",
   "name": "视界设计工作台",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "视界（Vision Studio）：PI-Desktop 右侧工作台里的本地设计预览。打开本地设计 HTML 或开发服务器，改文件自动刷新。Fork 自 dsh-design-studio（MIT）。",
   "author": "ycbhk",
   "license": "MIT",
@@ -49,6 +49,26 @@
               "description": "Clear the stored selection after reading it."
             }
           }
+        }
+      },
+      {
+        "name": "style_selection",
+        "description": "Write CSS overrides for the element the user picked in the Vision Studio preview into the design HTML file. The plugin keeps a <style data-vision-edits> block in <head> and upserts a rule for the element's selector, so calling it again merges into the same rule.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "styles": {
+              "type": "object",
+              "description": "CSS declarations to apply to the picked element, property → value (e.g. {\"background-color\": \"#2563eb\", \"font-size\": \"18px\"}). A null or empty value removes that property.",
+              "additionalProperties": { "type": ["string", "null"] }
+            },
+            "important": {
+              "type": "boolean",
+              "description": "Add !important so the declarations win over the design's own rules. Defaults to true."
+            }
+          },
+          "required": ["styles"]
         }
       }
     ],
