@@ -24,17 +24,20 @@ import os from "node:os";
 import path from "node:path";
 import { createHub } from "./lib/serve.js";
 import { parseTarget, urlFor } from "./lib/core.js";
+import { replaceNthText } from "./lib/text-edit.js";
 
 const VIEW_ID = "studio";
 const TOOL_NAME = "preview_page";
 const SELECTION_TOOL_NAME = "read_selection";
 
 let hub = null;
-let current = null; // { key, file, url, origin }
+let current = null; // { key, file, root, url, origin }
 let lastError = "";
 let restoreTried = false; // 「上次打开的稿件」只在视图第一次问状态时恢复一次
 let selection = null; // 预览页里点选的元素（picker 的 picked 消息）
 let picking = false; // 点选模式是否开着
+let textEditing = false; // 页面里的就地改字模式是否开着
+let lastEdit = null; // 最近一次就地改字的写回结果 { at, ok, file?, before?, after?, error? }
 
 function log(...args) {
   try {
@@ -63,6 +66,8 @@ function statePayload() {
     error: lastError,
     picking,
     selection,
+    textEditing,
+    lastEdit,
   };
 }
 
@@ -132,10 +137,13 @@ async function openTarget(input) {
   try {
     const opened = await hub.open(target);
     const file = target.kind === "file" ? target.file : "";
+    const root = target.kind === "file" ? target.root : "";
     const url = urlFor(target, opened.origin);
-    current = { key: opened.key, file, url, origin: opened.origin };
+    current = { key: opened.key, file, root, url, origin: opened.origin };
     selection = null;
     picking = false;
+    textEditing = false;
+    lastEdit = null;
     lastError = "";
     log("opened", url);
     await rememberTarget(file);
@@ -144,6 +152,50 @@ async function openTarget(input) {
     lastError = String((error && error.message) || error);
     log("open failed", lastError);
     return { ok: false, error: lastError };
+  }
+}
+
+/** 改字消息对应的源文件：优先用 href 里的页面路径（按预览根解析），退回当前打开的稿件 */
+function editedFile(msg) {
+  const root = current && current.root;
+  const href = String((msg && msg.href) || "");
+  if (root && href) {
+    try {
+      const rel = decodeURIComponent(new URL(href).pathname).replace(/^\/+/, "");
+      const candidate = path.resolve(root, rel);
+      const back = path.relative(root, candidate);
+      if (back && !back.startsWith("..") && !path.isAbsolute(back) && fs.existsSync(candidate)) return candidate;
+    } catch {
+      /* 用下面的兜底 */
+    }
+  }
+  return (current && current.file) || "";
+}
+
+/** picker 报了就地改字（{ before, nth, after }）：在 HTML 文字里数到同一处换掉，写回源文件 */
+function applyEdited(msg) {
+  const before = String((msg && msg.before) || "");
+  const after = String((msg && msg.after) || "");
+  const nth = Number((msg && msg.nth) || 0) || 0;
+  const file = editedFile(msg);
+  if (!file) {
+    lastEdit = { at: Date.now(), ok: false, error: "没有可写回的本地文件（只支持本地 HTML 文件预览）" };
+    return;
+  }
+  try {
+    const html = fs.readFileSync(file, "utf8");
+    const out = replaceNthText(html, before, nth, after);
+    if (!out.ok) {
+      lastEdit = { at: Date.now(), ok: false, file, error: out.error };
+      log("text edit skipped", out.error);
+      return;
+    }
+    fs.writeFileSync(file, out.text, "utf8");
+    lastEdit = { at: Date.now(), ok: true, file, before, after };
+    log("text written", path.basename(file));
+  } catch (error) {
+    lastEdit = { at: Date.now(), ok: false, file, error: String((error && error.message) || error) };
+    log("text write failed", lastEdit.error);
   }
 }
 
@@ -182,7 +234,25 @@ function handlePageMessage(key, msg) {
     picking = false;
     return;
   }
-  if (type === "ready") log("page ready", msg.err || "");
+  if (type === "editing") {
+    textEditing = !!(msg && msg.on);
+    return;
+  }
+  if (type === "editDone") {
+    textEditing = false;
+    return;
+  }
+  if (type === "edited") {
+    applyEdited(msg);
+    textEditing = false; // 写回后预览会重载，改字模式跟着页面一起没了
+    return;
+  }
+  if (type === "ready") {
+    // 页面（重新）载入：picker 里的模式都没了
+    picking = false;
+    textEditing = false;
+    log("page ready", msg.err || "");
+  }
 }
 
 /** 唤起右侧「视界」视图并把预览地址交给它（不打 sessionId，交给宿主用当前可见会话）。 */
@@ -340,6 +410,8 @@ export async function onUnload() {
   current = null;
   selection = null;
   picking = false;
+  textEditing = false;
+  lastEdit = null;
   log("unloaded");
 }
 
@@ -357,8 +429,11 @@ export async function onPanelInvoke(channel, payload) {
 
     if (channel === "vision.pick") {
       if (!hub || !current) return { ok: false, error: "还没有打开的预览" };
+      // 点选和改字互斥：进点选先把改字关掉
+      if (textEditing) hub.postToPage(current.key, { dshDesign: 1, type: "edit", on: false });
       const queued = hub.postToPage(current.key, { dshDesign: 1, type: "pick", select: true, hint: true });
       if (!queued) return { ok: false, error: "预览服务不可用" };
+      textEditing = false;
       picking = true;
       selection = null;
       return statePayload();
@@ -372,6 +447,23 @@ export async function onPanelInvoke(channel, payload) {
 
     if (channel === "vision.selClear") {
       selection = null;
+      return statePayload();
+    }
+
+    if (channel === "vision.editText") {
+      if (!hub || !current) return { ok: false, error: "还没有打开的预览" };
+      const on = !(payload && payload.on === false);
+      if (on && picking) hub.postToPage(current.key, { dshDesign: 1, type: "cancel" });
+      const queued = hub.postToPage(current.key, { dshDesign: 1, type: "edit", on, hint: true });
+      if (!queued) return { ok: false, error: "预览服务不可用" };
+      if (on) picking = false;
+      textEditing = on;
+      return statePayload();
+    }
+
+    if (channel === "vision.editTextCancel") {
+      if (hub && current) hub.postToPage(current.key, { dshDesign: 1, type: "edit", on: false });
+      textEditing = false;
       return statePayload();
     }
 
@@ -391,6 +483,8 @@ export async function onPanelInvoke(channel, payload) {
       current = null;
       selection = null;
       picking = false;
+      textEditing = false;
+      lastEdit = null;
       lastError = "";
       await rememberTarget("");
       return statePayload();

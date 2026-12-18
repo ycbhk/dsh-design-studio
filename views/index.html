@@ -174,6 +174,7 @@
       <button id="open" type="button">打开</button>
       <button id="reload" type="button" title="重新载入预览">刷新</button>
       <button id="pick" type="button" title="在预览里点选元素，结果回传给 Agent">点选</button>
+      <button id="edit" type="button" title="在预览里点文字就地改，回车写回 HTML 文件">改字</button>
     </header>
     <div id="error" hidden></div>
     <div id="selbar" hidden>
@@ -209,11 +210,18 @@
       let current = { url: "", file: "" };
       let picking = false;
       let selection = null;
+      let textEditing = false;
+      let lastEditAt = 0;
 
       const invoke = (channel, payload) =>
         window.pluginBridge && window.pluginBridge.invoke
           ? window.pluginBridge.invoke(channel, payload)
           : Promise.reject(new Error("pluginBridge 不可用"));
+
+      const clip = (value) => {
+        const text = String(value || "").replace(/\s+/g, " ").trim();
+        return text.length > 24 ? text.slice(0, 24) + "…" : text;
+      };
 
       function setStatus(text) {
         statusEl.textContent = text;
@@ -299,11 +307,15 @@
       const selSel = $("selsel");
       const selText = $("seltext");
       const selClearBtn = $("selclear");
+      const editBtn = $("edit");
 
       function renderPick() {
         pickBtn.classList.toggle("on", picking);
         pickBtn.textContent = picking ? "取消点选" : "点选";
         pickBtn.disabled = !current.url;
+        editBtn.classList.toggle("on", textEditing);
+        editBtn.textContent = textEditing ? "退出改字" : "改字";
+        editBtn.disabled = !current.url;
         const s = selection;
         if (!s) {
           selBar.hidden = true;
@@ -334,6 +346,20 @@
           applyState(await invoke("vision.selClear"));
         } catch {
           /* 忽略 */
+        }
+      });
+
+      editBtn.addEventListener("click", async () => {
+        try {
+          const state = await invoke(textEditing ? "vision.editTextCancel" : "vision.editText");
+          if (state && state.ok) {
+            applyState(state);
+            if (textEditing) setStatus("改字模式：点预览里的文字就地改，回车保存");
+          } else if (state && state.error) {
+            showError(state.error);
+          }
+        } catch (error) {
+          showError(String((error && error.message) || error));
         }
       });
 
@@ -401,13 +427,27 @@
         else if (!state.url && current.url) showFrame("", "");
         if (state.error) showError(state.error);
         const nextPicking = !!state.picking;
+        const nextEditing = !!state.textEditing;
         const nextSelection = state.selection || null;
         const changed =
           nextPicking !== picking ||
+          nextEditing !== textEditing ||
           (nextSelection && nextSelection.at) !== (selection && selection.at);
         picking = nextPicking;
+        textEditing = nextEditing;
         selection = nextSelection;
         if (changed) renderPick();
+        // 就地改字的写回结果只在变的时候报一次
+        const edit = state.lastEdit || null;
+        if (edit && edit.at !== lastEditAt) {
+          lastEditAt = edit.at;
+          if (edit.ok) {
+            showError("");
+            setStatus("已写回：" + clip(edit.before) + " → " + clip(edit.after));
+          } else {
+            showError("写回失败：" + (edit.error || ""));
+          }
+        }
       }
 
       // 插件热重载后预览服务会换端口（旧 iframe 地址失效）。定时问一次状态：

@@ -187,3 +187,24 @@
 注意：`selection.source`（组件名/源码位置）只对框架调试信息可用（React 开发版 `_debugSource`、Vue、Svelte），纯静态 HTML 就是 `null`，不是 bug。
 
 宿主工具目录按轮次快照：插件热重载新注册的工具（这里是 `read_selection`）在同一条回复里还激活不了（`ToolSearch` 报没有该工具、直接调用提示 not found），下一轮/新会话才出现。
+
+## 11. V0.4：就地改字写回（已落地）
+
+上游的「直接改字」是在页面里点文字就地编辑，picker 收尾发 `{ type: 'edited', sig, before, nth, href, after }`；把这段改动写回源文件的那一层在 DSH 宿主里，这个仓库里没有，所以这版自己实现。
+
+- `lib/text-edit.js`（新增，纯函数，可单测）：
+  - `textRuns(html)`：把 HTML 切成文字片段，跳过标签、注释，以及 NO_TEXT 标签（SCRIPT/STYLE/TEXTAREA/NOSCRIPT/TEMPLATE/TITLE）里的内容——和 `lib/picker.js` 的 `NO_TEXT` 一致。
+  - `normWs`：空白（含 `\u00a0`）折叠成一个空格并 trim，对齐 picker 里的 `normWs`。
+  - `replaceNthText(html, want, nth, after)`：先解实体（`&amp;`、`&lt;`、`&gt;`、`&quot;`、`&apos;`、`&nbsp;`、`&#…;`、`&#x…;`），按文档顺序数 `want` 的非重叠出现次数，第 `nth` 次（0 起）就是目标；返回替换后的整篇文本和原文区间。替换文字做 HTML 转义（`&` `<` `>`）。找不到返回 `{ ok: false, error: '没找到要改的文字「…」第 N 处（全文只数到 M 处）' }`，**不写文件**。
+- `main.js`：`handlePageMessage` 新增 `editing`（页面进了改字态）、`editDone`（Esc 退出）、`edited`（写回）；`ready`（页面重载）时 `picking`/`textEditing` 一并复位。写回目标文件：优先用消息里的 `href` 按预览根（`parseTarget` 的 `root`）解析，退回当前打开的稿件——目录预览也能定位到具体那一屏。结果放 `vision.state.lastEdit = { at, ok, file?, before?, after?, error? }`；插件日志只写 `text written <文件名>` / `text edit skipped …`。
+- 新面板通道：`vision.editText`（`postToPage({ type: 'edit', on: true, hint: true })`，进点选或改字会先把另一种模式关掉）、`vision.editTextCancel`。
+- `views/index.html`：header 多一个「改字 / 退出改字」按钮；状态条报 `已写回：旧 → 新`，失败进错误条。
+
+限制：
+
+- 只能改**本地 HTML 文件**里的文字。`localhost` 开发服务器（proxy 目标）没有源文件可写，返回「没有可写回的本地文件」。
+- 只改文字节点、且改的是整段文字（picker 的 `before` 就是那个文字节点的全文）；同名文字靠 `nth`（文档顺序第几次）区分，对不上就报错，不乱改。
+- 属性、CSS、增删元素都还写不回去（V0.4 只做文字）。
+- 没有并发保护：写回前不比对 `sig`，靠「第 `nth` 处文字还在」兜底；同名文字被同时改掉时可能写到另一处。
+
+验证：`studio-selftest.mjs` 65/65 —— 新增 `replaceNthText` 单测（第 n 次命中、越界报错、跳过 script/style、实体解码后匹配并再转义、空白折叠、替换文字转义、`textRuns` 跳过注释与 NO_TEXT 标签），以及 `edited` 经桥写进 HTML 文件、`lastEdit` 上报、找不到文字不写文件、`editing`/`editDone`/`vision.editText`/`vision.editTextCancel`/`ready` 复位。`PluginCheck` 仍只有 `net.local-domain` 与 `permission.high-risk` 两条警告（新增文件不需要新权限）。
