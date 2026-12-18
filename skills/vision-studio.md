@@ -11,7 +11,7 @@ description: 用户要预览、查看或验证本地设计稿/HTML 时使用，�
 
 调用 Agent 工具 `plugin_local_vision_studio_preview_page`：
 
-- `target`（必填）：本地 HTML 文件路径，或包含 `index.html` 的目录；相对路径按当前工作区解析。
+- `target`（必填）：本地 HTML 文件路径，或包含 `index.html` 的目录。**优先给绝对路径**；相对路径按当前工作区解析，工作区外的稿件必须写绝对路径。
 - `reveal`（可选，默认 true）：把右侧工作面板切到「视界设计工作台」视图。
 
 返回 `{ ok, url, file, revealed }`，`url` 形如 `http://127.0.0.1:<端口>/index.html`。改完设计稿不用再调用工具——预览服务会随文件变化自动刷新；重复调用只在换了预览目标时才有意义。

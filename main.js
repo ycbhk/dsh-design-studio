@@ -19,7 +19,9 @@
  * PI-Desktop 的 DevPluginWatcher 盯着插件目录，写入会触发重载循环。
  */
 
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { createHub } from "./lib/serve.js";
 import { parseTarget, urlFor } from "./lib/core.js";
 
@@ -29,6 +31,7 @@ const TOOL_NAME = "preview_page";
 let hub = null;
 let current = null; // { key, file, url, origin }
 let lastError = "";
+let restoreTried = false; // 「上次打开的稿件」只在视图第一次问状态时恢复一次
 
 function log(...args) {
   try {
@@ -58,15 +61,66 @@ function statePayload() {
   };
 }
 
+/** 「上次打开的稿件」存在插件数据目录（pi.plugin.getDataPath），绝不写插件目录 */
+async function rememberPath() {
+  try {
+    const dir = await pi.plugin.getDataPath();
+    return typeof dir === "string" && dir ? path.join(dir, "last-preview.json") : "";
+  } catch {
+    return "";
+  }
+}
+
+async function rememberTarget(file) {
+  const target = await rememberPath();
+  if (!target) return;
+  try {
+    if (!file) {
+      if (fs.existsSync(target)) fs.rmSync(target);
+      return;
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, JSON.stringify({ file }), "utf8");
+  } catch (error) {
+    log("remember target failed", error);
+  }
+}
+
+async function readRememberedTarget() {
+  const target = await rememberPath();
+  if (!target) return "";
+  try {
+    const data = JSON.parse(fs.readFileSync(target, "utf8"));
+    return data && typeof data.file === "string" ? data.file : "";
+  } catch {
+    return "";
+  }
+}
+
+/** 明显不是「相对工作区的路径」的输入：绝对路径、端口、本地/远程 URL、localhost:port */
+function looksAbsoluteInput(raw) {
+  return (
+    /^([a-zA-Z]:[\\/]|[\\/]|~)/.test(raw) ||
+    /^file:\/\//i.test(raw) ||
+    /^\d{2,5}$/.test(raw) ||
+    /^[a-z]+:\/\//i.test(raw) ||
+    /^(localhost|127\.0\.0\.1|\[::1\]):\d+/i.test(raw)
+  );
+}
+
 async function openTarget(input) {
   const raw = String(input == null ? "" : input).trim();
   if (!raw) return { ok: false, error: "请输入本地 HTML 文件或目录路径" };
 
+  const cwd = await workspaceCwd();
   let target;
   try {
-    target = parseTarget(raw, await workspaceCwd());
+    target = parseTarget(raw, cwd);
   } catch (error) {
-    lastError = String((error && error.message) || error);
+    let message = String((error && error.message) || error);
+    // 模型常给相对路径（如 demo-design/index.html）；不在工作区里时把解析基准说清楚
+    if (!looksAbsoluteInput(raw)) message += `（相对路径按当前工作区 ${cwd} 解析；稿件在工作区外时请给绝对路径）`;
+    lastError = message;
     return { ok: false, error: lastError };
   }
 
@@ -77,6 +131,7 @@ async function openTarget(input) {
     current = { key: opened.key, file, url, origin: opened.origin };
     lastError = "";
     log("opened", url);
+    await rememberTarget(file);
     return statePayload();
   } catch (error) {
     lastError = String((error && error.message) || error);
@@ -115,7 +170,7 @@ function toolDescriptor() {
         target: {
           type: "string",
           description:
-            "Local HTML file path, or a directory containing index.html. Relative paths resolve against the current workspace.",
+            "Local HTML file path, or a directory containing index.html. Prefer an absolute path; a relative path resolves against the current workspace.",
         },
         reveal: {
           type: "boolean",
@@ -201,7 +256,15 @@ export async function onUnload() {
 
 export async function onPanelInvoke(channel, payload) {
   try {
-    if (channel === "vision.state") return statePayload();
+    if (channel === "vision.state") {
+      // 宿主重载插件后 hub/current 会清空；视图第一次来问状态时把上次的稿件接回来
+      if (!current && !restoreTried && hub) {
+        restoreTried = true;
+        const remembered = await readRememberedTarget();
+        if (remembered) await openTarget(remembered);
+      }
+      return statePayload();
+    }
 
     if (channel === "vision.open") {
       if (!hub) return { ok: false, error: "插件未就绪：hub 未创建" };
@@ -218,6 +281,7 @@ export async function onPanelInvoke(channel, payload) {
       }
       current = null;
       lastError = "";
+      await rememberTarget("");
       return statePayload();
     }
 

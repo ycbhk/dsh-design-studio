@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.vision-studio",
   "name": "视界设计工作台",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "视界（Vision Studio）：PI-Desktop 右侧工作台里的本地设计预览。打开本地设计 HTML 或开发服务器，改文件自动刷新。Fork 自 dsh-design-studio（MIT）。",
   "author": "ycbhk",
   "license": "MIT",
@@ -27,7 +27,7 @@
           "properties": {
             "target": {
               "type": "string",
-              "description": "Local HTML file path, or a directory containing index.html. Relative paths resolve against the current workspace."
+              "description": "Local HTML file path, or a directory containing index.html. Prefer an absolute path; a relative path resolves against the current workspace."
             },
             "reveal": {
               "type": "boolean",

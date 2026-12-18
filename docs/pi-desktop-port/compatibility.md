@@ -133,3 +133,20 @@
 
 1. 视图页 `window.location.origin` 是 `"null"`。`lib/picker.js:26` 的父窗口白名单会滤掉 `'null'`（`o !== 'null'`），`lib/picker.js:7050` 又要求 `e.source === parent && parentOrigins.includes(e.origin)`。**所以预览页里的 picker 不会把点选/框选消息回传给视图页**——V0.1 里 `parents: () => ["plugin-renderer://local.vision-studio"]` 是无效配置，已改为 `parents: () => []` 并留注释。点选回传要另做通道（V0.3）：例如视图页把 picker 需要的 origin 换成自定义协议，或在视图里把 getSelection 结果自己读出来（跨源读不到 DOM），或在预览 server 侧加一条 SSE/HTTP 回调把选中的元素信息推到视图。
 2. 视图的 WebContentsView 用插件自己的 session 分区，并装了 `applyPluginEgressPolicy`（`out/main/chunks/index-*.js` `createView`）。放行 `file:/data:/blob:/devtools:/chrome-extension:/theme-asset:` + `manifest.net.domains`，其余 `webRequest.onBeforeRequest` 取消。**预览页自己引的外网资源（CDN 字体/CSS/图片）会被取消**，只有同源 `127.0.0.1` 正常。上游的 strict（设计库/他人设计）本来就要拦外网，行为一致；自建设计若用了 CDN 需要把域名加进 `manifest.net.domains`（会带 `net.local-domain` 以外的新警告，且用户安装时看到更多授权）。
+
+## 9. 真机验证（开发插件，2026-12-18）
+
+宿主日志 `~/.pi-desktop/logs/app/plugin.log` 记录：
+
+- 加载：`[vision-studio] tool registered preview_page` → `plugin.skills.register ok=true count=1` → `plugin.load.success` → `[vision-studio] loaded`。
+- 视图手动打开：`[vision-studio] opened http://127.0.0.1:61024/index.html`，右侧视图渲染出 `demo-design/index.html`，无重载循环。
+- 工具唤起（会话里让 Agent 调 `plugin_local_vision_studio_preview_page { target: "G:\\开发项目\\插件\\demo-design" }`）：返回 `{ ok: true, file: "G:\\开发项目\\插件\\demo-design\\index.html", revealed: true, url: "http://127.0.0.1:59259/index.html" }`，右侧自动切到视界视图。
+- 热重载：改仓库文件后宿主触发一次 `development plugin reloaded`，没有循环（`.git` / `node_modules` / `dist` 在 `IGNORED_WATCH_DIRS` 里，`git commit` 不触发）。
+
+真机踩到的点与 V0.2.1 修正：
+
+- 传相对路径 `demo-design/index.html` 时按工作区（仓库根）解析，找不到稿子。`openTarget` 现在会在相对路径解析失败时把「相对路径按当前工作区 <cwd> 解析；稿件在工作区外请给绝对路径」拼进错误；工具 schema 与技能都改成「优先绝对路径」。
+- 宿主重载插件会关掉预览服务并清空 `current`，已经开着的视图 iframe 指向旧端口失效。现在打开稿件时把文件路径记到 `pi.plugin.getDataPath()/last-preview.json`，视图第一次来问 `vision.state` 时接回上次的稿件（`vision.close` 会清掉记录）。**仍然不写插件目录。**
+- 终端里一句 `demo-design/index.html` 被 PI-Desktop 转成文件引用，解析不到时会弹「没有匹配 … 的文件」toast（`fileRefMissing`）——那是宿主的文件引用解析，跟插件无关。
+
+自测 30/30（新增：相对路径失败提示、`last-preview.json` 落在数据目录、新进程 import 后 `vision.state` 能恢复上次预览）。`PluginCheck` 仍只报 `net.local-domain` 与 `permission.high-risk` 两条警告。
