@@ -181,3 +181,9 @@
 - `read_selection` 与 `preview_page` 一样在 `plan` / `goal` 模式被宿主拒绝（未开 `planSafeActions`）。
 
 验证：`studio-selftest.mjs` 47/47 —— 新增两工具注册/注销、manifest 对**全部**工具逐字比对、桥 POST/GET 与 `since` 游标、`vision.pick`/`pickCancel` 排队、`picked` 落到 `vision.state`、`read_selection` 返回与 `clear`、`selNone`、缺 `dshDesign` 标记被丢弃、`vision.close` 清 `selection`/`picking`。`PluginCheck` 仍只有 `net.local-domain` 与 `permission.high-risk` 两条警告。
+
+真机验证（2026-12-18）：视图里点「点选」→ 在预览里点「主按钮」→ 视图工具条显示 `button` + `main.page > section.hero:nth-of-type(1) > button` + 「主按钮」；`~/.pi-desktop/logs/app/plugin.log` 记到 `[vision-studio] picked button`；随后在会话里 `ToolSearch("read_selection")` 激活并调用 `plugin_local_vision_studio_read_selection`，返回 `{ ok: true, selection: { kind: "element", name: "button", selector: "main.page > section.hero:nth-of-type(1) > button", text: "主按钮", html: "<button type=\"button\">主按钮</button>", rect: { x: 86, y: 148, w: 81, h: 42 }, styles: { background-color: "rgb(79, 124, 255)", border-radius: "9px", color: "rgb(255, 255, 255)", display: "inline-block", font-family: "-apple-system", font-size: "15px", font-weight: "400", line-height: "24px", padding: "9px 18px" }, source: null, href, title, viewport }, url }`。页面→插件方向另外单独确认过：真实浏览器打开预览地址，picker 的桥 POST 送达 `ready`。
+
+注意：`selection.source`（组件名/源码位置）只对框架调试信息可用（React 开发版 `_debugSource`、Vue、Svelte），纯静态 HTML 就是 `null`，不是 bug。
+
+宿主工具目录按轮次快照：插件热重载新注册的工具（这里是 `read_selection`）在同一条回复里还激活不了（`ToolSearch` 报没有该工具、直接调用提示 not found），下一轮/新会话才出现。
