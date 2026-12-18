@@ -9,8 +9,11 @@
  *   - Agent 工具：preview_page（pi.agent.registerTool），打开预览并唤起右侧视图。
  *     唤起走 pi.ui.revealView({ viewId, location })，location 以 piViewOpen 查询参数 /
  *     view:open 事件送到视图页，内容是 { url, file } 的 JSON。
- *   - 视图页 origin 是 plugin-renderer://local.vision-studio，预览 iframe 指向
- *     http://127.0.0.1:<port>。清单 net.domains 已声明 127.0.0.1，宿主出站策略才放行。
+ *   - 视图页由宿主以 file:// 加载（viewEntryUrl = pathToFileURL(views/index.html) + 查询参数），
+ *     源是 "null"，所以 picker 的父窗口白名单（应收源，且明确滤掉 'null'）拿不到它；
+ *     预览 iframe 指向 http://127.0.0.1:<port>，清单 net.domains 已声明 127.0.0.1，
+ *     宿主对该视图会话的出站策略才放行（预览页自己引的外网 CDN 会被拦）。
+ *     点选结果回传（picker → 视图页）留待 V0.3 另做通道。
  *
  * 注意（开发插件坑）：运行时不要往插件目录写任何文件。
  * PI-Desktop 的 DevPluginWatcher 盯着插件目录，写入会触发重载循环。
@@ -20,7 +23,6 @@ import os from "node:os";
 import { createHub } from "./lib/serve.js";
 import { parseTarget, urlFor } from "./lib/core.js";
 
-const VIEW_ORIGIN = "plugin-renderer://local.vision-studio";
 const VIEW_ID = "studio";
 const TOOL_NAME = "preview_page";
 
@@ -176,7 +178,9 @@ async function unregisterTool() {
 export async function onLoad() {
   hub = createHub({
     log: (...args) => log(...args),
-    parents: () => [VIEW_ORIGIN],
+    // 视图页是 file://（源 "null"），picker 的父窗口白名单滤掉 'null'，这里给不出可用源；
+    // 点选回传待 V0.3 另做通道。DESKTOP_ORIGIN 由上游 createHub 自带。
+    parents: () => [],
     onChange: (key) => log("changed", key),
   });
   await registerTool();

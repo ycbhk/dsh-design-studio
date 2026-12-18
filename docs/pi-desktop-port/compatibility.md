@@ -124,3 +124,12 @@
 - `PluginCheck .`：通过，698 个文件可打包，警告 2 条：`net.local-domain`（声明了本机地址）、`permission.high-risk`（`agent.tool.register` / `agent.prompt.inject` 安装时需用户授权）。
 
 待真机验证：插件页重载开发插件 → 装/授权新增权限 → 在会话里让 Agent 调用 `plugin_local_vision_studio_preview_page`（或直接问"预览 xxx.html"）→ 右侧工作面板应自动切到「视界设计工作台」并显示预览。
+
+## 8. 修正：右侧视图是 file:// 源（V0.1 记错了一处）
+
+查 `out/main/chunks/index-*.js` 的 `viewEntryUrl(htmlPath, location, context)`：视图 HTML 是 `pathToFileURL(join(plugin.path, view.entry))` 加载的，附加查询参数 `piViewOpen`（location）、`piViewSession`、`piViewProject`、`piViewStandby`（预热门户视图）。`plugin-renderer://<pluginId>/<path>` 只服务 `manifest.renderer`（renderer 入口模块），不服务 `contributes.views`。
+
+由此产生两条结论：
+
+1. 视图页 `window.location.origin` 是 `"null"`。`lib/picker.js:26` 的父窗口白名单会滤掉 `'null'`（`o !== 'null'`），`lib/picker.js:7050` 又要求 `e.source === parent && parentOrigins.includes(e.origin)`。**所以预览页里的 picker 不会把点选/框选消息回传给视图页**——V0.1 里 `parents: () => ["plugin-renderer://local.vision-studio"]` 是无效配置，已改为 `parents: () => []` 并留注释。点选回传要另做通道（V0.3）：例如视图页把 picker 需要的 origin 换成自定义协议，或在视图里把 getSelection 结果自己读出来（跨源读不到 DOM），或在预览 server 侧加一条 SSE/HTTP 回调把选中的元素信息推到视图。
+2. 视图的 WebContentsView 用插件自己的 session 分区，并装了 `applyPluginEgressPolicy`（`out/main/chunks/index-*.js` `createView`）。放行 `file:/data:/blob:/devtools:/chrome-extension:/theme-asset:` + `manifest.net.domains`，其余 `webRequest.onBeforeRequest` 取消。**预览页自己引的外网资源（CDN 字体/CSS/图片）会被取消**，只有同源 `127.0.0.1` 正常。上游的 strict（设计库/他人设计）本来就要拦外网，行为一致；自建设计若用了 CDN 需要把域名加进 `manifest.net.domains`（会带 `net.local-domain` 以外的新警告，且用户安装时看到更多授权）。
