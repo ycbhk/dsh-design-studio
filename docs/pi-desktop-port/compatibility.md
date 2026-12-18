@@ -100,3 +100,27 @@
 - `PluginCheck .`：通过，697 个文件可打包（上限 2000），唯一警告 `net.local-domain`。
 
 待真机验证（需在插件页操作）：插件页 →「加载开发插件」指向仓库根（含 `manifest.json`）→ 工作面板打开「视界设计工作台」视图 → 输入一个本地设计 HTML 路径 → 应显示预览，改文件自动刷新。
+
+## 7. V0.2：Agent 工具 + 技能（已落地）
+
+宿主侧事实（app.asar `out/main/chunks/index-*.js`、`out/main/plugin-host-process.js`、`out/preload/plugin-panel.js`）：
+
+- `pi.agent.registerTool({ name, description, risk, schema, execute })`：`execute(args, ctx)` 的 `ctx` 为 `{ sessionId, turnId, mode, modelKey, thinkingLevel, signal, log }`；插件进程侧只保留 `execute` 并按 `name` 索引，宿主侧工具名被加上前缀 `plugin_<插件id去符号>_<name>` → `plugin_local_vision_studio_preview_page`（`pluginToolName`）。
+- `plan` / `goal` 模式下插件工具默认被拒（需 `planSafeActions` 白名单 + `args.action`），本工具未开白名单：计划模式不可用，属预期。
+- `pi.ui.revealView({ viewId?, location?, sessionId? })` 需 `ui.view`、只对**当前可见会话**生效，`location` ≤ 8 KiB 字符串；送达视图页的方式是 URL 参数 `piViewOpen`（首次加载）或事件 `pi:plugin-panel-event:view:open`，payload `{ path }`（视图已加载后）。`pluginBridge.on("view:open", h)` 拿到的就是 `{ path }`。
+- `contributes.skills` 需要 `agent.prompt.inject`；文件需 `---` front matter 带 `name` / `description`（否则 `skill.no-frontmatter` 警告，模型拿不到摘要）。
+
+文件（仓库根）：
+
+- `manifest.json`：版本 `0.2.0`；新增 `contributes.agentTools`（`preview_page`，`risk: "low"`，schema `{ target: string 必填, reveal?: boolean }`）、`contributes.skills: ["skills/vision-studio.md"]`；权限 `["ui.view", "agent.tool.register", "agent.prompt.inject"]`
+- `main.js`：`onLoad` 注册 `preview_page`，`onUnload` 注销；`execute` = `parseTarget` → `hub.open` → `pi.ui.revealView({ viewId: "studio", location: JSON.stringify({ url, file }) })`；返回 `{ ok, url, file, revealed, revealError? }`。`revealView` 失败（无活动会话等）不视为打开失败，仍返回 `url`。`args.reveal === false` 时跳过唤起；`ctx.signal` 已 abort 时抛 `code: "TOOL_ABORTED"`。
+- `views/index.html`：新增 `applyLocation()`，解析 `{ url, file }` JSON 或裸 URL（只接受 `http://127.0.0.1|localhost|[::1]:<端口>/` 开头的地址），初始化读 `piViewOpen` 参数，运行期监听 `pluginBridge.on("view:open")`；`location` 与 `vision.state` 同址时不重复加载。
+- `skills/vision-studio.md`：带 front matter 的视界技能（说明 `plugin_local_vision_studio_preview_page` 的用法与边界，指向未移植的上游 `skills/ui-design/`）。未改动上游 `skills/ui-design/SKILL.md`。
+
+验证：
+
+- 离线自测 `studio-selftest.mjs`：26/26 —— 含工具注册/注销、manifest 描述符与运行时一致、权限齐全、技能 front matter、工具打开预览并 `revealView({ viewId: "studio", location })` 载荷为 `{url,file}`、`reveal:false`、`revealView` 抛错仍返回 `url`、abort 信号、`vision.*` 通道、卸载关服。
+- `views/index.html` 内联脚本 `vm.Script` 语法检查通过。
+- `PluginCheck .`：通过，698 个文件可打包，警告 2 条：`net.local-domain`（声明了本机地址）、`permission.high-risk`（`agent.tool.register` / `agent.prompt.inject` 安装时需用户授权）。
+
+待真机验证：插件页重载开发插件 → 装/授权新增权限 → 在会话里让 Agent 调用 `plugin_local_vision_studio_preview_page`（或直接问"预览 xxx.html"）→ 右侧工作面板应自动切到「视界设计工作台」并显示预览。

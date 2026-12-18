@@ -258,13 +258,50 @@
       }
       invoke("app.getAppearance").then(applyAppearance).catch(() => applyAppearance(null));
 
-      // 视图重新加载时恢复上次打开的预览（只在插件进程还活着时有效）
+      // 宿主把工具打开的预览地址经 location 送进来：初始化时是 URL 参数 piViewOpen，
+      // 视图已加载后是 view:open 事件（payload={path}）。内容为 {url,file} 的 JSON 或裸 URL。
+      const isPreviewUrl = (value) =>
+        /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\//.test(String(value || ""));
+
+      function applyLocation(raw) {
+        if (!raw) return false;
+        const text = String(raw).trim();
+        let payload = null;
+        if (text.startsWith("{")) {
+          try {
+            payload = JSON.parse(text);
+          } catch {
+            payload = null;
+          }
+        }
+        const url = (payload && payload.url) || (isPreviewUrl(text) ? text : "");
+        if (!isPreviewUrl(url)) return false;
+        const file = (payload && payload.file) || "";
+        if (current.url === url) {
+          if (file && !pathInput.value) pathInput.value = file;
+          return true;
+        }
+        showFrame(url, file);
+        return true;
+      }
+
+      if (window.pluginBridge && window.pluginBridge.on) {
+        window.pluginBridge.on("view:open", (event) => {
+          applyLocation(event && event.path);
+        });
+      }
+
+      const initialLocation = new URLSearchParams(window.location.search).get("piViewOpen");
+      // 视图重新加载时恢复上次打开的预览（只在插件进程还活着时有效），location 更新时覆盖
       invoke("vision.state")
         .then((state) => {
           if (state && state.url) showFrame(state.url, state.file);
           if (state && state.error) showError(state.error);
+          applyLocation(initialLocation);
         })
-        .catch(() => {});
+        .catch(() => {
+          applyLocation(initialLocation);
+        });
     </script>
   </body>
 </html>

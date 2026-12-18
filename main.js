@@ -1,11 +1,14 @@
 /**
- * 视界设计工作台 — PI-Desktop 插件入口（V0.1）
+ * 视界设计工作台 — PI-Desktop 插件入口（V0.2）
  *
  * 定位：上游 dsh-design-studio 是 DSH（Cordis）插件，本文件是它在 PI-Desktop 里的适配入口。
  *
  *   - 预览服务器：直接复用上游 lib/serve.js 的 createHub（127.0.0.1 回环端口、监听改动、注入 picker）。
  *   - 控制通道：右侧视图（views/index.html）用 window.pluginBridge.invoke → onPanelInvoke。
  *     不另开控制用 HTTP 路由，避免多一套鉴权面。
+ *   - Agent 工具：preview_page（pi.agent.registerTool），打开预览并唤起右侧视图。
+ *     唤起走 pi.ui.revealView({ viewId, location })，location 以 piViewOpen 查询参数 /
+ *     view:open 事件送到视图页，内容是 { url, file } 的 JSON。
  *   - 视图页 origin 是 plugin-renderer://local.vision-studio，预览 iframe 指向
  *     http://127.0.0.1:<port>。清单 net.domains 已声明 127.0.0.1，宿主出站策略才放行。
  *
@@ -18,6 +21,8 @@ import { createHub } from "./lib/serve.js";
 import { parseTarget, urlFor } from "./lib/core.js";
 
 const VIEW_ORIGIN = "plugin-renderer://local.vision-studio";
+const VIEW_ID = "studio";
+const TOOL_NAME = "preview_page";
 
 let hub = null;
 let current = null; // { key, file, url, origin }
@@ -78,16 +83,108 @@ async function openTarget(input) {
   }
 }
 
+/** 唤起右侧「视界」视图并把预览地址交给它（不打 sessionId，交给宿主用当前可见会话）。 */
+async function revealPreview(url, file) {
+  if (!pi.ui || typeof pi.ui.revealView !== "function") {
+    return { revealed: false, revealError: "宿主未提供 ui.revealView" };
+  }
+  try {
+    await pi.ui.revealView({
+      viewId: VIEW_ID,
+      location: JSON.stringify({ url, file }),
+    });
+    return { revealed: true, revealError: "" };
+  } catch (error) {
+    const message = String((error && error.message) || error);
+    log("revealView failed", message);
+    return { revealed: false, revealError: message };
+  }
+}
+
+function toolDescriptor() {
+  return {
+    name: TOOL_NAME,
+    description:
+      "Open a local design HTML (or its directory) in the Vision Studio work-panel view and return its http://127.0.0.1 preview URL. Files are watched, so edits refresh automatically.",
+    risk: "low",
+    schema: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description:
+            "Local HTML file path, or a directory containing index.html. Relative paths resolve against the current workspace.",
+        },
+        reveal: {
+          type: "boolean",
+          description: "Reveal the Vision Studio view in the right work panel. Defaults to true.",
+        },
+      },
+      required: ["target"],
+    },
+    execute: executePreviewTool,
+  };
+}
+
+async function executePreviewTool(args, ctx) {
+  if (ctx && ctx.signal && ctx.signal.aborted) {
+    const error = new Error("preview_page aborted");
+    error.code = "TOOL_ABORTED";
+    throw error;
+  }
+  if (!hub) return { ok: false, error: "插件尚未就绪：预览服务未启动" };
+
+  const opened = await openTarget(args && args.target);
+  if (!opened.ok) return { ok: false, error: opened.error };
+
+  const reveal = await (args && args.reveal === false
+    ? Promise.resolve({ revealed: false, revealError: "" })
+    : revealPreview(opened.url, opened.file));
+
+  return {
+    ok: true,
+    url: opened.url,
+    file: opened.file,
+    revealed: reveal.revealed,
+    ...(reveal.revealError ? { revealError: reveal.revealError } : {}),
+  };
+}
+
+async function registerTool() {
+  try {
+    if (!pi.agent || typeof pi.agent.registerTool !== "function") {
+      log("agent.registerTool unavailable; skipping tool registration");
+      return;
+    }
+    await pi.agent.registerTool(toolDescriptor());
+    log("tool registered", TOOL_NAME);
+  } catch (error) {
+    log("registerTool failed", error);
+  }
+}
+
+async function unregisterTool() {
+  try {
+    if (pi.agent && typeof pi.agent.unregisterTool === "function") {
+      await pi.agent.unregisterTool(TOOL_NAME);
+    }
+  } catch (error) {
+    log("unregisterTool failed", error);
+  }
+}
+
 export async function onLoad() {
   hub = createHub({
     log: (...args) => log(...args),
     parents: () => [VIEW_ORIGIN],
     onChange: (key) => log("changed", key),
   });
+  await registerTool();
   log("loaded");
 }
 
 export async function onUnload() {
+  await unregisterTool();
   try {
     if (hub) hub.closeAll();
   } catch (error) {

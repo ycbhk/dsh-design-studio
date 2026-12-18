@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.vision-studio",
   "name": "视界设计工作台",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "视界（Vision Studio）：PI-Desktop 右侧工作台里的本地设计预览。打开本地设计 HTML 或开发服务器，改文件自动刷新。Fork 自 dsh-design-studio（MIT）。",
   "author": "ycbhk",
   "license": "MIT",
@@ -16,9 +16,31 @@
         "entry": "views/index.html",
         "order": 35
       }
-    ]
+    ],
+    "agentTools": [
+      {
+        "name": "preview_page",
+        "description": "Open a local design HTML (or its directory) in the Vision Studio work-panel view and return its http://127.0.0.1 preview URL. Files are watched, so edits refresh automatically.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string",
+              "description": "Local HTML file path, or a directory containing index.html. Relative paths resolve against the current workspace."
+            },
+            "reveal": {
+              "type": "boolean",
+              "description": "Reveal the Vision Studio view in the right work panel. Defaults to true."
+            }
+          },
+          "required": ["target"]
+        }
+      }
+    ],
+    "skills": ["skills/vision-studio.md"]
   },
-  "permissions": ["ui.view"],
+  "permissions": ["ui.view", "agent.tool.register", "agent.prompt.inject"],
   "net": {
     "domains": ["127.0.0.1", "localhost"]
   },
