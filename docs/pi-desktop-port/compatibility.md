@@ -1,0 +1,79 @@
+# 视界 × PI-Desktop 移植：兼容性对照与基线
+
+更新时间：2026-12-18（本机 PI-Desktop 0.24.0 / Electron 43.6.0 / Node v24.14.0）
+
+## 1. 基线
+
+- 上游：`OrderG-X/dsh-design-studio`，commit `a66f5f9`（v2.10.0），MIT。
+- 本地 Fork：`G:\开发项目\插件\视界设计工作台`（保留上游 git 历史，origin 仍指向上游，创建自己的远端 Fork 后再改）。
+- 上游定位：DeepSeek Harness（DSH）右侧栏里的 AI 设计工作台插件，不是独立应用。
+
+## 2. 结论摘要
+
+1. **可以移植，但不能直接安装。** 上游是 Cordis/DSH 插件（`lib/index.js:104-105`：`export const name` / `inject = ['webServer']`，`lib/index.js:479` `apply(ctx)`）；PI-Desktop 插件是独立 Node 进程 + 注入的全局 `pi` + 独立面板/视图窗口（见 `resources/skills/plugin-development.md`）。两者插件模型不同，需要一层适配。
+2. **本地预览服务可行。** PI-Desktop 插件主进程就是 Node 进程（内置 `pi.file-manager` 直接用 `node:fs` / `node:child_process`），可用 `node:http` 监听 `127.0.0.1`。探针逻辑用假 `pi` 自测 11/11 通过（见 §4）。
+3. **面板访问本机服务要先声明域名。** PI-Desktop 主进程对面板会话装了 `webRequest.onBeforeRequest` 出站策略：除 `file:`/`data:`/`blob:` 等本地 scheme 外，只放行 `manifest.net.domains` 里的主机（精确匹配主机名，接受 IP 字面量）。所以 `http://127.0.0.1:<port>` 必须写进 `net.domains`；清单校验会给出 `net.local-domain` 警告（不是错误）。
+4. **最大工作量在 UI 壳。** `lib/client.js` 约 2.18 MB，入口 `window.__ModuleLoader__.load`（`lib/client.js:20`），注入 `['slots','locale','sidebarRight','sidebarRightTabs']`（`lib/client.js:28`），靠宿主提供 React 与侧栏插槽（`lib/client.js:29491-29606`）。PI-Desktop 不提供这些对象，需要写适配壳（建议用 `contributes.views` 右侧视图，或 `ui.panel` 独立窗口）。
+5. **14 个设计工具可适配。** 上游工具定义在 `lib/tools/*.js`，通过 `ctx.tools.register/include` 挂载（`lib/tool.js:8-10`）；执行期依赖 `exec.agent.session.id` 和 `ctx.get('attachments')`。PI-Desktop 对应 `pi.agent.registerTool` + 清单 `contributes.agentTools`（`agent.tool.register` 权限），工具上下文提供 `sessionId`、`turnId`、`signal`。
+6. **技能可迁移。** `skills/ui-design/` 是 Markdown 文件，可改为 PI-Desktop `contributes.skills`（需 `agent.prompt.inject`，最多 32 个、每个 ≤128 KiB）。
+7. **会话事件注入没有对等物。** 上游 `session/event`（`lib/index.js:2981`）、`agent/pre-step`（`lib/index.js:3013`）、`agent/assistant-stream`（`lib/index.js:3051`）和 `lib/auto.js` 的自动打开预览，在 PI-Desktop 只能部分替代（有 `session:turnEnded`、`session:activated`、`composer.suggest` 等）。
+8. **不需要自建云端服务器。** 需要的是插件进程内的本机回环 HTTP 服务（原项目已有 `lib/serve.js` 的 `createHub`，`:507`）。云端只在账号、同步、协作、分享、统一 AI 网关时才有必要。
+
+## 3. 逐项对照
+
+| 能力 | 上游（DSH）实现 | PI-Desktop 对应 | 判定 |
+|---|---|---|---|
+| 插件入口 | Cordis：`lib/index.js:104-105`、`:479`；多行开关见 `cordis.patch.yml` | `main.js` 导出 `onLoad` / `onUnload` / `onPanelInvoke`；可用 ESM（见 §4 事实 2） | 写适配入口 |
+| 插件清单 | `package.json` 的 `dsh` / `exports` 字段 + Cordis patch | `manifest.json`（`schemaVersion`、`id`、`name`、`version`、`main`、`contributes`、`permissions`、`net.domains`、`ui` 等） | 重写 |
+| HTTP API 路由 | `ctx.webServer.register`（`lib/index.js:2962`），65 条 `/dsh-design-studio/api/*` | 宿主不提供路由 API；插件进程自建 `node:http` 服务 | 改造为本地 HTTP |
+| 预览服务器 | `lib/serve.js:507` `createHub`，每屏独立端口给 iframe | 同上，需 `net.domains: ["127.0.0.1", ...]` | 可复用，小改 |
+| 侧栏 UI（工作台主体） | `lib/client.js:20` `window.__ModuleLoader__.load`；`:28` 注入 `slots/locale/sidebarRight/sidebarRightTabs`；`:29500`、`:29508` 注册侧栏标签 | `contributes.views`（右侧 WebContentsView，`pi.file-manager` 用法）或 `ui.panel`（独立 BrowserWindow，`file://`、`sandbox: true`、preload 暴露 `window.pluginBridge`） | 需适配壳（主要工作量） |
+| 标题栏按钮 / 消息内嵌 UI | `lib/client.js:29592`、`:29598`、`:29606` 注册 `conversation.*` 插槽 | `renderer.extension` + renderer slots（`composerControl`、`userAction`、`assistantAction`、`entryExtra` 等，React 组件） | 部分对等，需改写 |
+| 主题 / 语言 | `ctx.locale.register`（`lib/client.js:29475`），`ctx.slots` | `app.getAppearance` + `appearance:changed`；插件自带 i18n；`ui.theme` 可选 | 可适配 |
+| 工具（14 个） | `lib/tool.js`：`inject = ['tools']`，`ctx.tools.register/include`；定义在 `lib/tools/*.js` | `pi.agent.registerTool` + `contributes.agentTools`；`execute(args, ctx)`，`ctx` 有 `sessionId` / `turnId` / `signal` | 写适配包装 |
+| 技能 `ui-design` | `lib/skill.js`：`ctx.inject(['skills']).registerProvider`，资源在 `skills/ui-design/` | `contributes.skills` + `agent.prompt.inject`（Markdown front matter：`name`、`description`） | 可迁移 |
+| 自动打开预览 | `lib/auto.js` + `session/event` | 无 pre-step / 流事件；可用 `session:turnEnded` 近似 | 降级或重做 |
+| 设计模式（preset） | `cordis.patch.yml` 里的 `preset-design` | PI-Desktop 无 preset 概念 | 舍弃 |
+| 文件读写 | 上游大量 `node:fs`（如 `lib/core.js:17-21`） | 插件进程是 Node，可直接 `node:fs`（`pi.file-manager` 即如此），宿主网关管不到 | 可直接复用 |
+| 无头浏览器 | `lib/browser.js` 查找本机 Chrome/Edge，`--remote-debugging-pipe` | 插件进程可 `spawn`/`execFile`（同上） | 可复用，待实测 |
+| 出站网络（素材市场、字体/照片下载） | 插件服务端直接 fetch | 主进程 Node 不受宿主出站策略限制；**面板页内** `fetch` 被 `net.domains` 拦截 | 面板请求需声明域名或走主进程代理 |
+| AI 生成 | 由 DSH 里的模型调用 `preview_page` 等工具 | PI agent 调我们注册的工具；或 `pi.agent.complete`（`agent.complete` 权限，90s、8 次/分钟） | 可适配 |
+| 持久化路径 | `~/.dsh/cache/...` 等 | `pi.plugin.getDataPath()` / `pi.plugin.getSettings()`（`pi.file-manager` 用法） | 改路径 |
+| 插件打包 | npm 包 + DSH bundle patch | `PluginPack` 生成 `.piplug`（store-only zip，<2000 文件、<50 MB，不含 `.git`/`node_modules`/`dist`） | 新流水线 |
+| 许可 | `LICENSE`（MIT）+ `THIRD_PARTY_NOTICES.md` | 保留 MIT 与第三方声明，并在清单补 `safetyNotes` | 合规保留 |
+
+## 4. 实验记录
+
+### 4.1 探针插件 `spike/panel-probe`（`local.vision-probe`）
+
+目的：验证原项目最核心的链路——**插件进程里的本机 HTTP 服务 + 面板里的 iframe / fetch**。
+
+- **事实 1**：`PluginScaffold` 的 `panel-basic` 模板生成 CommonJS `module.exports` 入口，在本仓库根 `package.json` 为 `"type": "module"` 的情况下加载失败：
+  `module is not defined in ES module scope ... because 'package.json' contains "type": "module"`。
+  → 插件目录位于该仓库内时，入口必须用 ESM 导出；或者把插件做成独立目录并单独带 `package.json`（`"type": "commonjs"`）。本方案选 ESM。
+- **事实 2**：改为 `export async function onLoad()/onUnload()/onPanelInvoke(channel, payload)` 后，插件注册表条目状态为 `ready`（`enabled: true`, `source: dev`）。
+- **事实 3（静态）**：PI-Desktop 插件主进程是独立 Node 进程（`resources/skills/plugin-development.md`；内置文件管理器直接用 `node:fs` / `node:child_process`），不存在禁止监听本地端口的宿主限制。
+- **事实 4（自测，假 `pi`）**：14/14 通过——服务监听 `127.0.0.1:<随机端口>`、`GET /ping` 返回 JSON、`GET /frame` 返回带 `/ping` 探测的 HTML、响应带 `Access-Control-Allow-Origin: *`、`onPanelInvoke('probe.port')` / `('probe.logpath')` / `('probe.report')` 正常、未知通道被拒、命令能打开面板、`onUnload` 关闭服务并注销命令；日志只写到插件数据目录，插件目录不产生文件。
+- **事实 5（静态，app.asar）**：面板是 `BrowserWindow`，`webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: plugin-panel.js }`，加载 `file://<plugin>/<ui.panel>`。
+- **事实 6（静态，app.asar）**：面板会话安装 `applyPluginEgressPolicy`：`webRequest.onBeforeRequest({urls:["<all_urls>"]})` 放行 `PANEL_LOCAL_SCHEMES`（`file:`、`data:`、`blob:`、`devtools:`、`chrome-extension:`、`plugin-asset:`）和 `manifest.net.domains` 里的主机，其余取消。`matchesDomain` 为精确主机名匹配（`*.` 后缀通配）；`parseNetDomains` 的正则接受 `127.0.0.1`；清单校验对本地/元数据地址给出 `net.local-domain` 警告。
+- **事实 7（`PluginCheck`）**：`permissions: ["ui.panel"]` + `net.domains: ["127.0.0.1", "localhost"]` 通过；唯一警告为 `net.local-domain`（声明了本机地址）。`net.fetch` 权限对本链路不必要（面板 `fetch` 由 `net.domains` 放行；主进程不调用 `pi.net.fetch`），已去掉。
+
+- **事实 8（真实运行，2026-12-18T04:26:12Z）**：在 PI-Desktop 面板中完整走通：`panel-fetch {ok:true}` → `iframe-src-set` → `iframe-load` → `frame-message {kind:"loaded"}` → `frame-message {kind:"fetch",ok:true}`。结论：面板可以 `fetch` / `iframe` 访问插件进程里的 `127.0.0.1` 服务，`onPanelInvoke` 通道正常，`net.domains: ["127.0.0.1", ...]` 生效。
+- **事实 9（踩坑与修正）**：探针最初把 `probe.log` 写在插件目录并在 `onLoad` 里自动打开面板。开发插件监视器对插件目录的任何写入都会触发重载，于是「写日志 → 重载 → 再写日志」形成约 300ms 一轮的循环（循环日志 924 行：155 次 `onLoad`、144 次 `openPanel`），面板反复闪窗、界面卡顿，只能卸载。修正：日志改写到 `pi.plugin.getDataPath()`（`~/.pi-desktop/plugins/data/<id>/probe.log`），并去掉 `onLoad` 自动开面板。**教训：开发插件运行时不能往插件目录写任何文件（日志、缓存、临时文件、截图都会触发重载）。**
+
+### 4.2 上游基线测试（未改代码）
+
+`npm test`（Windows，Node v24.14.0）：`tests 248 / pass 245 / fail 2 / skipped 1`，耗时约 313 s。
+
+| 文件 | 结果 | 说明 |
+|---|---|---|
+| `test/test-gallery-library.mjs` | 进程异常终止 `0xC0000409` | 无 JS 断言失败输出，单独运行可复现；疑似 Node 24 / Windows 退出期原生问题，与本次改动无关 |
+| `test/test-gallery-strict.mjs` | 41 通过 / 1 失败 | `别人做的：样式、图片、字体、@import、iframe、object、预取都没连外网 ["/__dsh_design__/picker.js"]` |
+
+结论：改动前基线已存在 2 个环境相关失败，后续回归按“不新增失败”判断。
+
+## 5. 下一步
+
+1. 探针已在真实面板验证通过（§4 事实 8），修正后的探针 14/14 离线自测通过。如需复验：插件页「加载开发插件」指向 `spike/panel-probe`，再从命令面板执行「视界探针: Open Panel」；日志在 `~/.pi-desktop/plugins/data/local.vision-probe/probe.log`。
+2. 探针通过后，搭真实适配骨架：`manifest.json` + ESM `main.js`（`node:http` 本地 API 服务）+ `contributes.views` 右侧视图。
+3. V0.1 验收：视图里能打开一个本地设计 HTML 并看到原工作台 UI 的基本布局；随后接工具注册与 `ui-design` 技能。

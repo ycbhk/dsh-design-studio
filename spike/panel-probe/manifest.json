@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "local.vision-probe",
+  "name": "视界探针",
+  "version": "0.1.0",
+  "description": "视界探针 — 验证本机 HTTP 服务 + 面板 iframe / fetch + onPanelInvoke 通道。",
+  "main": "main.js",
+  "ui": {
+    "panel": "renderer/index.html",
+    "title": "视界探针",
+    "width": 520,
+    "height": 560
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "panel-probe.open",
+        "title": "视界探针: Open Panel",
+        "keywords": ["panel-probe"]
+      }
+    ]
+  },
+  "permissions": ["ui.panel"],
+  "net": {
+    "domains": ["127.0.0.1", "localhost"]
+  },
+  "engines": {
+    "piDesktop": ">=0.1.0"
+  },
+  "activationEvents": ["onCommand:panel-probe.open", "onStartup"]
+}

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="pi-plugin-chrome" content="v2" />
+    <title>视界探针</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #181818;
+        --surface: #212121;
+        --fg: #ffffff;
+        --muted: color-mix(in oklab, #ffffff 52%, transparent);
+        --border: color-mix(in oklab, #ffffff 10%, transparent);
+        --ok: #4ade80;
+        --fail: #f87171;
+      }
+      :root[data-base="light"] {
+        color-scheme: light;
+        --bg: #ffffff;
+        --surface: #f9f9f9;
+        --fg: #1a1c1f;
+        --muted: #5d5d5d;
+        --border: color-mix(in oklab, #1a1c1f 10%, transparent);
+        --ok: #16a34a;
+        --fail: #dc2626;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        padding: var(--pi-plugin-titlebar-height, 0px) 16px 16px;
+        overflow: auto;
+        font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      .card { border: 1px solid var(--border); border-radius: 12px; padding: 16px; background: var(--surface); }
+      h2 { margin: 0 0 4px; font-size: 16px; font-weight: 560; letter-spacing: -0.02em; }
+      p { margin: 0; color: var(--muted); }
+      #summary { margin-top: 8px; font-weight: 600; }
+      #results { list-style: none; padding: 0; margin: 12px 0 0; }
+      #results li { padding: 4px 0; border-top: 1px solid var(--border); word-break: break-all; }
+      #results li[data-ok="true"] { color: var(--ok); }
+      #results li[data-ok="false"] { color: var(--fail); }
+      #frame { display: block; width: 100%; height: 220px; margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; background: #eef4ff; }
+      button { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; background: var(--fg); color: var(--bg); cursor: pointer; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>视界探针</h2>
+      <p>验证：本机 HTTP 服务 + 面板 iframe / fetch + onPanelInvoke 通道。</p>
+      <p id="summary">running…</p>
+      <ul id="results"></ul>
+      <iframe id="frame" title="local preview probe"></iframe>
+      <button id="ping">Toast ping</button>
+    </div>
+    <script>
+      const rows = [];
+      const list = document.getElementById("results");
+      const summary = document.getElementById("summary");
+      let sawFrameMessage = false;
+
+      function add(name, ok, detail) {
+        rows.push({ name, ok, detail: detail || "" });
+        const li = document.createElement("li");
+        li.dataset.ok = String(ok);
+        li.textContent = (ok === true ? "PASS " : ok === false ? "FAIL " : "INFO ") + name + (detail ? " — " + detail : "");
+        list.appendChild(li);
+        summary.textContent = "PASS " + rows.filter((r) => r.ok === true).length + " / FAIL " + rows.filter((r) => r.ok === false).length;
+      }
+
+      function report(event, data) {
+        try {
+          if (window.pluginBridge && window.pluginBridge.invoke) {
+            window.pluginBridge.invoke("probe.report", Object.assign({ event }, data || {})).catch(() => {});
+          }
+        } catch (_) {}
+      }
+
+      window.addEventListener("message", (e) => {
+        const d = e.data;
+        if (!d || d.from !== "frame") return;
+        sawFrameMessage = true;
+        add("iframe page → parent: " + d.kind, d.ok !== false, JSON.stringify(d));
+        report("frame-message", d);
+      });
+
+      const applyAppearance = (appearance) => {
+        const base = appearance && appearance.base;
+        document.documentElement.dataset.base = base === "light" || base === "dark"
+          ? base
+          : window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      };
+      window.pluginBridge && window.pluginBridge.on && window.pluginBridge.on("appearance:changed", applyAppearance);
+      window.pluginBridge && window.pluginBridge.invoke && window.pluginBridge.invoke("app.getAppearance").then(applyAppearance).catch(() => applyAppearance(null));
+
+      (async () => {
+        add("pluginBridge.invoke available", !!(window.pluginBridge && window.pluginBridge.invoke), navigator.userAgent);
+        let port = 0;
+        try {
+          const r = await window.pluginBridge.invoke("probe.port");
+          port = (r && r.port) || 0;
+          add("probe.port via onPanelInvoke", port > 0, "port=" + port);
+        } catch (e) {
+          add("probe.port via onPanelInvoke", false, String(e));
+        }
+        if (!port) return;
+        try {
+          const lp = await window.pluginBridge.invoke("probe.logpath");
+          add("log file", true, (lp && lp.path) || "(unknown)");
+        } catch (e) {
+          add("log file", false, String(e));
+        }
+
+        try {
+          const r = await fetch("http://127.0.0.1:" + port + "/ping", { cache: "no-store" });
+          const j = await r.json();
+          add("panel fetch http://127.0.0.1:" + port + "/ping", r.ok && j.ok === true, JSON.stringify(j));
+          report("panel-fetch", { ok: r.ok && j.ok === true, port });
+        } catch (e) {
+          add("panel fetch http://127.0.0.1:" + port + "/ping", false, String(e));
+          report("panel-fetch", { ok: false, port, error: String(e) });
+        }
+
+        const frame = document.getElementById("frame");
+        frame.addEventListener("load", () => {
+          add("iframe load event", true, frame.src);
+          report("iframe-load", { src: frame.src });
+        }, { once: true });
+        frame.src = "http://127.0.0.1:" + port + "/frame";
+        report("iframe-src-set", { src: frame.src });
+
+        setTimeout(() => {
+          if (!sawFrameMessage) {
+            add("iframe page → parent message", false, "no message within 8s (iframe blocked or CSP?)");
+            report("iframe-timeout", { port });
+          }
+        }, 8000);
+      })();
+    </script>
+  </body>
+</html>
