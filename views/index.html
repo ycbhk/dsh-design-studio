@@ -302,6 +302,26 @@
         .catch(() => {
           applyLocation(initialLocation);
         });
+
+      // 插件热重载后预览服务会换端口（旧 iframe 地址失效）。定时问一次状态：
+      // 插件进程里有 current 就直接对齐，没有时那边会把上次打开的稿件接回来。
+      let syncing = false;
+      const syncState = async () => {
+        if (document.hidden || syncing) return;
+        syncing = true;
+        try {
+          const state = await invoke("vision.state");
+          if (!state || !state.ok) return;
+          if (state.url && state.url !== current.url) showFrame(state.url, state.file);
+          else if (!state.url && current.url) showFrame("", "");
+          if (state.error) showError(state.error);
+        } catch {
+          /* 插件正在重载，下一轮再问 */
+        } finally {
+          syncing = false;
+        }
+      };
+      setInterval(syncState, 4000);
     </script>
   </body>
 </html>

@@ -150,3 +150,5 @@
 - 终端里一句 `demo-design/index.html` 被 PI-Desktop 转成文件引用，解析不到时会弹「没有匹配 … 的文件」toast（`fileRefMissing`）——那是宿主的文件引用解析，跟插件无关。
 
 自测 30/30（新增：相对路径失败提示、`last-preview.json` 落在数据目录、新进程 import 后 `vision.state` 能恢复上次预览）。`PluginCheck` 仍只报 `net.local-domain` 与 `permission.high-risk` 两条警告。
+
+补丁（V0.2.2）：宿主热重载会换端口，已经开着的视图 iframe 就指向死端口，`vision.state` 也不会再被调用。视图现在每 4 秒（`document.hidden` 时跳过）问一次 `vision.state`：插件进程里还有 `current` 就对齐地址，没有就把 `last-preview.json` 里的稿件接回来（每轮进程只恢复一次）；插件重载瞬间的调用失败直接忽略，下一轮重试。
