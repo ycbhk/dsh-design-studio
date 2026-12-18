@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "local.vision-studio",
+  "name": "视界设计工作台",
+  "version": "0.1.0",
+  "description": "视界（Vision Studio）：PI-Desktop 右侧工作台里的本地设计预览。打开本地设计 HTML 或开发服务器，改文件自动刷新。Fork 自 dsh-design-studio（MIT）。",
+  "author": "ycbhk",
+  "license": "MIT",
+  "main": "main.js",
+  "contributes": {
+    "views": [
+      {
+        "id": "studio",
+        "title": { "en": "Vision Studio", "zh-CN": "视界设计工作台" },
+        "icon": "palette",
+        "entry": "views/index.html",
+        "order": 35
+      }
+    ]
+  },
+  "permissions": ["ui.view"],
+  "net": {
+    "domains": ["127.0.0.1", "localhost"]
+  },
+  "engines": {
+    "piDesktop": ">=0.9.0"
+  },
+  "activationEvents": ["onStartup"]
+}

@@ -1,0 +1,128 @@
+/**
+ * 视界设计工作台 — PI-Desktop 插件入口（V0.1）
+ *
+ * 定位：上游 dsh-design-studio 是 DSH（Cordis）插件，本文件是它在 PI-Desktop 里的适配入口。
+ *
+ *   - 预览服务器：直接复用上游 lib/serve.js 的 createHub（127.0.0.1 回环端口、监听改动、注入 picker）。
+ *   - 控制通道：右侧视图（views/index.html）用 window.pluginBridge.invoke → onPanelInvoke。
+ *     不另开控制用 HTTP 路由，避免多一套鉴权面。
+ *   - 视图页 origin 是 plugin-renderer://local.vision-studio，预览 iframe 指向
+ *     http://127.0.0.1:<port>。清单 net.domains 已声明 127.0.0.1，宿主出站策略才放行。
+ *
+ * 注意（开发插件坑）：运行时不要往插件目录写任何文件。
+ * PI-Desktop 的 DevPluginWatcher 盯着插件目录，写入会触发重载循环。
+ */
+
+import os from "node:os";
+import { createHub } from "./lib/serve.js";
+import { parseTarget, urlFor } from "./lib/core.js";
+
+const VIEW_ORIGIN = "plugin-renderer://local.vision-studio";
+
+let hub = null;
+let current = null; // { key, file, url, origin }
+let lastError = "";
+
+function log(...args) {
+  try {
+    console.log("[vision-studio]", ...args);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+async function workspaceCwd() {
+  try {
+    const ws = await pi.workspace.get();
+    if (ws && typeof ws.path === "string" && ws.path) return ws.path;
+  } catch {
+    /* 退到家目录 */
+  }
+  return os.homedir();
+}
+
+function statePayload() {
+  return {
+    ok: true,
+    url: current ? current.url : "",
+    file: current ? current.file : "",
+    origin: current ? current.origin : "",
+    error: lastError,
+  };
+}
+
+async function openTarget(input) {
+  const raw = String(input == null ? "" : input).trim();
+  if (!raw) return { ok: false, error: "请输入本地 HTML 文件或目录路径" };
+
+  let target;
+  try {
+    target = parseTarget(raw, await workspaceCwd());
+  } catch (error) {
+    lastError = String((error && error.message) || error);
+    return { ok: false, error: lastError };
+  }
+
+  try {
+    const opened = await hub.open(target);
+    const file = target.kind === "file" ? target.file : "";
+    const url = urlFor(target, opened.origin);
+    current = { key: opened.key, file, url, origin: opened.origin };
+    lastError = "";
+    log("opened", url);
+    return statePayload();
+  } catch (error) {
+    lastError = String((error && error.message) || error);
+    log("open failed", lastError);
+    return { ok: false, error: lastError };
+  }
+}
+
+export async function onLoad() {
+  hub = createHub({
+    log: (...args) => log(...args),
+    parents: () => [VIEW_ORIGIN],
+    onChange: (key) => log("changed", key),
+  });
+  log("loaded");
+}
+
+export async function onUnload() {
+  try {
+    if (hub) hub.closeAll();
+  } catch (error) {
+    log("closeAll failed", error);
+  }
+  hub = null;
+  current = null;
+  log("unloaded");
+}
+
+export async function onPanelInvoke(channel, payload) {
+  try {
+    if (channel === "vision.state") return statePayload();
+
+    if (channel === "vision.open") {
+      if (!hub) return { ok: false, error: "插件未就绪：hub 未创建" };
+      return await openTarget(payload && payload.path);
+    }
+
+    if (channel === "vision.close") {
+      if (hub && current) {
+        try {
+          hub.close(current.key);
+        } catch (error) {
+          log("close failed", error);
+        }
+      }
+      current = null;
+      lastError = "";
+      return statePayload();
+    }
+
+    return { ok: false, error: "unknown channel: " + channel };
+  } catch (error) {
+    lastError = String((error && error.message) || error);
+    return { ok: false, error: lastError };
+  }
+}

@@ -77,3 +77,26 @@
 1. 探针已在真实面板验证通过（§4 事实 8），修正后的探针 14/14 离线自测通过。如需复验：插件页「加载开发插件」指向 `spike/panel-probe`，再从命令面板执行「视界探针: Open Panel」；日志在 `~/.pi-desktop/plugins/data/local.vision-probe/probe.log`。
 2. 探针通过后，搭真实适配骨架：`manifest.json` + ESM `main.js`（`node:http` 本地 API 服务）+ `contributes.views` 右侧视图。
 3. V0.1 验收：视图里能打开一个本地设计 HTML 并看到原工作台 UI 的基本布局；随后接工具注册与 `ui-design` 技能。
+
+## 6. V0.1 适配骨架（已落地）
+
+文件（仓库根）：
+
+- `manifest.json`：id `local.vision-studio`；`contributes.views` → `views/index.html`；`permissions: ["ui.view"]`；`net.domains: ["127.0.0.1", "localhost"]`
+- `main.js`（ESM 入口）：复用上游 `lib/serve.js` 的 `createHub` 作本地预览服务器；复用 `lib/core.js` 的 `parseTarget` / `urlFor`；控制通道走 `pluginBridge.invoke → onPanelInvoke`
+- `views/index.html`：右侧视图 UI（路径输入、打开、刷新、iframe 预览，浅/深色跟随宿主 `app.getAppearance`）
+
+控制通道：
+
+| 通道 | 入参 | 返回 |
+|---|---|---|
+| `vision.state` | — | `{ ok, url, file, origin, error }` |
+| `vision.open` | `{ path }`（HTML 文件 / 目录 / 本地端口，相对路径按 workspace 解析） | 同上；失败 `{ ok: false, error }` |
+| `vision.close` | — | 清空当前预览 |
+
+验证：
+
+- 离线自测（假 `pi`，`studio-selftest.mjs`）：11/11 —— 相对路径按 workspace 解析、打开目录取 `index.html`、`127.0.0.1:<port>` 返回设计 HTML 且注入 picker、`vision.state/close`、卸载后服务关闭。
+- `PluginCheck .`：通过，697 个文件可打包（上限 2000），唯一警告 `net.local-domain`。
+
+待真机验证（需在插件页操作）：插件页 →「加载开发插件」指向仓库根（含 `manifest.json`）→ 工作面板打开「视界设计工作台」视图 → 输入一个本地设计 HTML 路径 → 应显示预览，改文件自动刷新。

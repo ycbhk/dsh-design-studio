@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="pi-plugin-chrome" content="v2" />
+    <title>视界设计工作台</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #16181d;
+        --surface: #1e2128;
+        --fg: #e8eaf0;
+        --muted: color-mix(in oklab, #e8eaf0 55%, transparent);
+        --border: color-mix(in oklab, #ffffff 10%, transparent);
+        --accent: #6ea8fe;
+        --danger: #f87171;
+        --stage: #0f1115;
+      }
+      :root[data-base="light"] {
+        color-scheme: light;
+        --bg: #ffffff;
+        --surface: #f5f7fa;
+        --fg: #1a1c1f;
+        --muted: #5d6573;
+        --border: color-mix(in oklab, #1a1c1f 12%, transparent);
+        --accent: #2563eb;
+        --danger: #dc2626;
+        --stage: #eef1f6;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+        overflow: hidden;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: calc(var(--pi-plugin-titlebar-height, 0px) + 8px) 10px 8px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      header .brand {
+        font-weight: 650;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+      }
+      header input {
+        flex: 1;
+        min-width: 60px;
+        padding: 6px 8px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg);
+        color: var(--fg);
+        font: inherit;
+        outline: none;
+      }
+      header input:focus { border-color: var(--accent); }
+      header button {
+        padding: 6px 10px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg);
+        color: var(--fg);
+        font: inherit;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      header button#open {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      header button:disabled { opacity: 0.5; cursor: default; }
+      #error {
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--border);
+        color: var(--danger);
+        background: color-mix(in oklab, var(--danger) 10%, transparent);
+        word-break: break-all;
+      }
+      #stage { position: relative; flex: 1; min-height: 0; background: var(--stage); }
+      #frame {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #fff;
+        display: none;
+      }
+      #frame.on { display: block; }
+      #empty {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 24px;
+        text-align: center;
+        color: var(--muted);
+      }
+      #empty strong { color: var(--fg); font-size: 15px; }
+      #empty small { font-size: 12px; }
+      #empty.hide { display: none; }
+      footer {
+        display: flex;
+        gap: 10px;
+        padding: 5px 10px;
+        border-top: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      footer span { overflow: hidden; text-overflow: ellipsis; }
+      #status { flex: 1; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="brand">视界</span>
+      <input id="path" type="text" placeholder="本地 HTML 或目录路径（如 G:\design\index.html）" spellcheck="false" />
+      <button id="open" type="button">打开</button>
+      <button id="reload" type="button" title="重新载入预览">刷新</button>
+    </header>
+    <div id="error" hidden></div>
+    <div id="stage">
+      <iframe id="frame" title="设计预览"></iframe>
+      <div id="empty">
+        <strong>视界设计工作台</strong>
+        <span>在上方输入本地设计 HTML 的路径开始预览</span>
+        <small>可以直接改文件，预览服务会监听目录变化并自动刷新</small>
+      </div>
+    </div>
+    <footer>
+      <span id="status">就绪</span>
+      <span id="where"></span>
+    </footer>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const frame = $("frame");
+      const pathInput = $("path");
+      const openBtn = $("open");
+      const reloadBtn = $("reload");
+      const errorBar = $("error");
+      const empty = $("empty");
+      const statusEl = $("status");
+      const whereEl = $("where");
+
+      let current = { url: "", file: "" };
+
+      const invoke = (channel, payload) =>
+        window.pluginBridge && window.pluginBridge.invoke
+          ? window.pluginBridge.invoke(channel, payload)
+          : Promise.reject(new Error("pluginBridge 不可用"));
+
+      function setStatus(text) {
+        statusEl.textContent = text;
+      }
+
+      function showError(text) {
+        if (!text) {
+          errorBar.hidden = true;
+          errorBar.textContent = "";
+          return;
+        }
+        errorBar.hidden = false;
+        errorBar.textContent = text;
+      }
+
+      function showFrame(url, file) {
+        current = { url, file: file || "" };
+        showError("");
+        if (file) pathInput.value = file;
+        if (url) {
+          empty.classList.add("hide");
+          frame.classList.add("on");
+          if (frame.src !== url) frame.src = url;
+          else frame.src = url;
+          whereEl.textContent = url;
+          setStatus("预览中");
+        } else {
+          frame.classList.remove("on");
+          frame.removeAttribute("src");
+          empty.classList.remove("hide");
+          whereEl.textContent = "";
+          setStatus("就绪");
+        }
+      }
+
+      async function openPath() {
+        const value = pathInput.value.trim();
+        if (!value) {
+          showError("请输入本地 HTML 文件或目录路径");
+          return;
+        }
+        openBtn.disabled = true;
+        setStatus("打开中…");
+        try {
+          const state = await invoke("vision.open", { path: value });
+          if (state && state.ok && state.url) {
+            showFrame(state.url, state.file);
+          } else {
+            showError((state && state.error) || "打开失败");
+            setStatus("打开失败");
+          }
+        } catch (error) {
+          showError(String((error && error.message) || error));
+          setStatus("打开失败");
+        } finally {
+          openBtn.disabled = false;
+        }
+      }
+
+      openBtn.addEventListener("click", openPath);
+      pathInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          openPath();
+        }
+      });
+      reloadBtn.addEventListener("click", () => {
+        if (current.url) {
+          frame.src = current.url;
+          setStatus("已刷新");
+        } else {
+          openPath();
+        }
+      });
+      frame.addEventListener("load", () => {
+        if (current.url) setStatus("已载入");
+      });
+
+      const applyAppearance = (appearance) => {
+        const base = appearance && appearance.base;
+        document.documentElement.dataset.base =
+          base === "light" || base === "dark"
+            ? base
+            : window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark";
+      };
+      if (window.pluginBridge && window.pluginBridge.on) {
+        window.pluginBridge.on("appearance:changed", applyAppearance);
+      }
+      invoke("app.getAppearance").then(applyAppearance).catch(() => applyAppearance(null));
+
+      // 视图重新加载时恢复上次打开的预览（只在插件进程还活着时有效）
+      invoke("vision.state")
+        .then((state) => {
+          if (state && state.url) showFrame(state.url, state.file);
+          if (state && state.error) showError(state.error);
+        })
+        .catch(() => {});
+    </script>
+  </body>
+</html>
