@@ -217,7 +217,7 @@
   - 文件 `<head>` 末尾维护一段 `<style data-vision-edits>`，每个选择器一条规则；只有这一段归插件管，原样式一个字节不动。
   - `upsertStyleRule(html, selector, styles, { important = true })`：同选择器再次写回是合并（同名属性覆盖）；值为 `null` / `""` 删掉该属性；属性删空去掉整条规则，规则都没了就去掉整段样式块（等于恢复原样）。选「写块的位置」优先 `</head>` 之前，没有 `</head>` 就放到文件开头。注释行只在块内，解析时先去掉注释。
   - 默认给值加 `!important`（覆盖层要压过设计稿自己的规则）；`important: false` 可关；值里已有 `!important` 不会重复加。
-  - 校验：属性名 `^(--[\w-]+|[a-z][\w-]*)$`；值里不许有 `; { } < >` 或换行（防止拼出任意规则）；选择器不许有 `{ } < > ;` 与注释符；长度上限。
+  - 校验：属性名 `^(--[\w-]+|[a-z][\w-]*)$`；值里不许有 `; { } < >` 或换行（防止拼出任意规则）；选择器不许有 `{ } < ;`、换行与注释符，但 **`>` 必须放行**（picker 的 `cssPath` 就是 `main.page > section.hero:nth-of-type(1) > button` 这种带子选择器的形式），`<` 能提前关掉 `<style>` 所以继续拦；长度上限。
   - `readStyleRule(html, selector)` 读回某个选择器的覆盖（没写过返回 `null`）。
 - `main.js`：
   - 新工具 `style_selection`（`risk: low`，宿主名 `plugin_local_vision_studio_style_selection`，schema `{ styles: object 必填, important?: boolean }`）：用当前 `selection.selector` 写回，返回 `{ ok, file, selector, styles(合并后), url }`；没选中时返回中文提示；非法输入返回原因且**不写文件**。结果记 `vision.state.lastStyle`。
@@ -234,3 +234,35 @@
 - 样式块不写进 `id` 选择器以外的伪类/媒体查询，也不支持一个选择器多条规则。
 
 验证：`studio-selftest.mjs` 83/83 —— 新增 `style_selection` 注册、无选中提示、写回后文件里 `<style data-vision-edits>` 位于 `</head>` 之前且带 `!important`、`lastStyle` 与 `selection.override` 上报、二次写回是合并不是叠加、`null`/`""` 删属性、删空后整段块消失且文件与原文一致、非法属性名/值/空对象被拒且文件不变；以及 `lib/style-edit.js` 的 8 组单测（建块、合并、已有 `!important` 不重复、删除、清空去块、读回、非法输入、无 `</head>` 时前置、第二个选择器加第二条规则）。`PluginCheck` 仍只有两条警告。
+
+### V0.5 真机验证（2026-12-18）
+
+第一次 `style_selection({ styles: { color: "#2563eb", "letter-spacing": "2px" } })` 被拒：`{"error":"选择器里有 CSS / HTML 结构字符，拒绝写回"}`。根因是 `checkSelector` 把 picker `cssPath` 里的 `>` 一起拦了。修法：放行 `>`、继续拦 `<`（`<` 能提前关掉 `<style>` 块，`>` 只是组合符）。`studio-selftest.mjs` 补两条回归（`s12` 带 `>` 的选择器通过、`s13` 带 `<` 的选择器被拒），共 85/85。
+
+修后同一条调用写回成功：文件里出现位于 `</head>` 之前的 `<style data-vision-edits>` 块（`color: #2563eb !important; letter-spacing: 2px !important`），`read_selection` 的 `selection.override` 读回同样两项；再传 `{ color: null, "letter-spacing": null }` 后整段样式块消失，文件 SHA256 与备份逐字节一致（`E235CEFC…DEA88`）。日志：`style written index.html main.page > section.hero:nth-of-type(1) > button`。
+
+（这轮测试中插件热重载清掉了内存里的 `selection`，所以点选那一步是 scratch 里的 `sim-pick.mjs` 直接往桥 POST 一条 `picked` 顶替的；点选本身已在 V0.3 真机验证过。）
+
+## 13. 精简打包（`scripts/package.mjs`）
+
+为什么：插件根 = 上游仓库根，在 PI-Desktop 里直接包会带进 `test/`(139)、`assets/`(273)、`gallery-seed/`(98)、`locale/`(24) 等运行期用不到的东西——701 个文件、20 MB。宿主限制是 `MAX_PACKAGE_FILES=2000`、`MAX_PACKAGE_BYTES=50MB`；`walkPluginDir` 只忽略 `.git`、`node_modules`，`isPackageOutputPath` 会把相对被打包根的 `dist/**` 排除，`SECRET_FILE_PATTERNS` 跳过 `.env`/`*.pem` 之类。
+
+做法：
+
+- 从 `main.js` 出发按相对说明符算导入闭包（`from '…'` / `import(…)` / `require(…)`，候选补 `.js`/`.mjs`/`.json`/`index.js`；缺文件直接报错）。
+- 再扫运行期用 `import.meta.url` 拼出来的资源（`new URL('./x', import.meta.url)`、`fileURLToPath(import.meta.url)), 'x'`），并用 `REQUIRED_ASSETS` 兜底校验 `lib/picker.js`、`lib/draft-page.js`、`lib/fonts-index.json`、`lib/fonts-preview.json`——这四个不被 `import` 引用，漏了要到运行期才炸。
+- 加上 `manifest.json` 声明的 `views[].entry`、`skills[]`、`main`，以及 `manifest.json`/`package.json`/`LICENSE`/`THIRD_PARTY_NOTICES.md`。`package.json` 必须带：它声明 `"type": "module"`，缺了 ESM 入口加载不了。
+- 铺到 `dist/stage/`（`dist` 被宿主 DevPluginWatcher 忽略，铺文件不会触发热重载；也已进 `.gitignore`）。重新铺会清掉 stage 里除 `dist` 以外的一切，**保留 `stage/dist`**：PluginPack 的默认输出目录是 `<被包目录>/dist`，打好的 `.piplug` 就在那里。
+- 冒烟（默认开，`--no-smoke` 关）：用假 `pi` 从 `dist/stage/main.js` 导入并 `onLoad`，校验注册的工具正好是 `preview_page, read_selection, style_selection`；`vision.open` 一个临时 HTML，`fetch` 预览页确认注入了 `/__dsh_design__/picker.js`；桥 `GET ?since=0` 返回 `messages` 数组；`vision.close` + `onUnload` 后工具清空。
+
+结果（v0.5.0）：35 个文件、1,270 KB（最大的是 `lib/picker.js` 415 KB、`lib/core.js` 138 KB、`lib/system.js` 109 KB、`lib/fonts-preview.json` 103 KB、`lib/serve.js` 63 KB）；`PluginPack dist/stage` 产出 `local.vision-studio-0.5.0.piplug`，1,304,386 字节、35 个文件、sha256 `ed626877…c635fa`，警告仍是 `permission.high-risk` 与 `net.local-domain` 两条。全量 701 文件 / 20 MB → 精简后 35 文件 / 1.3 MB。
+
+用法：
+
+```bash
+node scripts/package.mjs            # 铺 dist/stage + 冒烟
+node scripts/package.mjs --no-smoke # 只铺文件
+# 然后在 PI-Desktop 里对 dist/stage 跑 PluginPack → dist/stage/dist/<id>-<version>.piplug
+```
+
+不自己拼 `.piplug`：安装器只收未压缩的包结构，最后一步只能交给宿主的 PluginPack。
