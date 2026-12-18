@@ -80,6 +80,45 @@
         color: #fff;
       }
       header button:disabled { opacity: 0.5; cursor: default; }
+      header button#pick.on {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      #selbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 10px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+      #selbar[hidden] { display: none; }
+      #selname { font-weight: 600; }
+      #selsel {
+        font-family: ui-monospace, Consolas, monospace;
+        color: var(--accent);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 45%;
+      }
+      #seltext {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: var(--muted);
+      }
+      #selbar button {
+        padding: 3px 8px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--bg);
+        color: var(--fg);
+        font: inherit;
+        cursor: pointer;
+      }
       #error {
         padding: 6px 12px;
         border-bottom: 1px solid var(--border);
@@ -134,8 +173,15 @@
       <input id="path" type="text" placeholder="本地 HTML 或目录路径（如 G:\design\index.html）" spellcheck="false" />
       <button id="open" type="button">打开</button>
       <button id="reload" type="button" title="重新载入预览">刷新</button>
+      <button id="pick" type="button" title="在预览里点选元素，结果回传给 Agent">点选</button>
     </header>
     <div id="error" hidden></div>
+    <div id="selbar" hidden>
+      <span id="selname"></span>
+      <code id="selsel"></code>
+      <span id="seltext"></span>
+      <button id="selclear" type="button" title="清除已选元素">清除</button>
+    </div>
     <div id="stage">
       <iframe id="frame" title="设计预览"></iframe>
       <div id="empty">
@@ -161,6 +207,8 @@
       const whereEl = $("where");
 
       let current = { url: "", file: "" };
+      let picking = false;
+      let selection = null;
 
       const invoke = (channel, payload) =>
         window.pluginBridge && window.pluginBridge.invoke
@@ -199,6 +247,7 @@
           whereEl.textContent = "";
           setStatus("就绪");
         }
+        renderPick();
       }
 
       async function openPath() {
@@ -242,6 +291,50 @@
       });
       frame.addEventListener("load", () => {
         if (current.url) setStatus("已载入");
+      });
+
+      const pickBtn = $("pick");
+      const selBar = $("selbar");
+      const selName = $("selname");
+      const selSel = $("selsel");
+      const selText = $("seltext");
+      const selClearBtn = $("selclear");
+
+      function renderPick() {
+        pickBtn.classList.toggle("on", picking);
+        pickBtn.textContent = picking ? "取消点选" : "点选";
+        pickBtn.disabled = !current.url;
+        const s = selection;
+        if (!s) {
+          selBar.hidden = true;
+          return;
+        }
+        selBar.hidden = false;
+        selName.textContent = s.name || s.kind || "元素";
+        selSel.textContent = s.selector || "";
+        const text = String(s.text || "").replace(/\s+/g, " ").trim();
+        selText.textContent = text ? "「" + text.slice(0, 60) + "」" : "";
+      }
+
+      pickBtn.addEventListener("click", async () => {
+        try {
+          const state = await invoke(picking ? "vision.pickCancel" : "vision.pick");
+          if (state && state.ok) {
+            applyState(state);
+            if (picking) setStatus("点选模式：在预览里点一下元素");
+          } else if (state && state.error) {
+            showError(state.error);
+          }
+        } catch (error) {
+          showError(String((error && error.message) || error));
+        }
+      });
+      selClearBtn.addEventListener("click", async () => {
+        try {
+          applyState(await invoke("vision.selClear"));
+        } catch {
+          /* 忽略 */
+        }
       });
 
       const applyAppearance = (appearance) => {
@@ -295,33 +388,44 @@
       // 视图重新加载时恢复上次打开的预览（只在插件进程还活着时有效），location 更新时覆盖
       invoke("vision.state")
         .then((state) => {
-          if (state && state.url) showFrame(state.url, state.file);
-          if (state && state.error) showError(state.error);
+          applyState(state);
           applyLocation(initialLocation);
         })
         .catch(() => {
           applyLocation(initialLocation);
         });
 
+      function applyState(state) {
+        if (!state || !state.ok) return;
+        if (state.url && state.url !== current.url) showFrame(state.url, state.file);
+        else if (!state.url && current.url) showFrame("", "");
+        if (state.error) showError(state.error);
+        const nextPicking = !!state.picking;
+        const nextSelection = state.selection || null;
+        const changed =
+          nextPicking !== picking ||
+          (nextSelection && nextSelection.at) !== (selection && selection.at);
+        picking = nextPicking;
+        selection = nextSelection;
+        if (changed) renderPick();
+      }
+
       // 插件热重载后预览服务会换端口（旧 iframe 地址失效）。定时问一次状态：
-      // 插件进程里有 current 就直接对齐，没有时那边会把上次打开的稿件接回来。
+      // 插件进程里有 current 就直接对齐，没有时那边会把上次打开的稿件接回来；
+      // 点选模式与选中元素也走这里同步。
       let syncing = false;
       const syncState = async () => {
         if (document.hidden || syncing) return;
         syncing = true;
         try {
-          const state = await invoke("vision.state");
-          if (!state || !state.ok) return;
-          if (state.url && state.url !== current.url) showFrame(state.url, state.file);
-          else if (!state.url && current.url) showFrame("", "");
-          if (state.error) showError(state.error);
+          applyState(await invoke("vision.state"));
         } catch {
           /* 插件正在重载，下一轮再问 */
         } finally {
           syncing = false;
         }
       };
-      setInterval(syncState, 4000);
+      setInterval(syncState, 1500);
     </script>
   </body>
 </html>

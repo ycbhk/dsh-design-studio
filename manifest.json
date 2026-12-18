@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "local.vision-studio",
   "name": "视界设计工作台",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "视界（Vision Studio）：PI-Desktop 右侧工作台里的本地设计预览。打开本地设计 HTML 或开发服务器，改文件自动刷新。Fork 自 dsh-design-studio（MIT）。",
   "author": "ycbhk",
   "license": "MIT",
@@ -35,6 +35,20 @@
             }
           },
           "required": ["target"]
+        }
+      },
+      {
+        "name": "read_selection",
+        "description": "Return the element the user just picked in the Vision Studio preview (name, CSS selector, text, rect, key styles, source location). Call it when the user says \"this element\" after clicking in the preview.",
+        "risk": "low",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "clear": {
+              "type": "boolean",
+              "description": "Clear the stored selection after reading it."
+            }
+          }
         }
       }
     ],

@@ -16,6 +16,14 @@ description: 用户要预览、查看或验证本地设计稿/HTML 时使用，�
 
 返回 `{ ok, url, file, revealed }`，`url` 形如 `http://127.0.0.1:<端口>/index.html`。改完设计稿不用再调用工具——预览服务会随文件变化自动刷新；重复调用只在换了预览目标时才有意义。
 
+## 读取用户在预览里点选的元素
+
+用户在「视界设计工作台」视图里点「点选」，再在预览里点一下元素（或拖框），选中结果会记在插件里。调用 `plugin_local_vision_studio_read_selection`（按需工具，先 `ToolSearch("read_selection")` 激活）：
+
+- 返回 `{ ok, url, selection: { kind, name, selector, text, html, rect, styles, source, elements? } }`；`kind` 是 `element` 或 `region`（拖框，`elements` 最多 10 个）。
+- `clear`（可选）：读完顺手清掉选中。
+- `ok: false` 时说明预览里还没有选中元素——让用户先在视图里点「点选」再点元素。
+
 ## 注意
 
 - 只在用户要求查看或验证设计稿时打开预览，不要为了自查而调用。

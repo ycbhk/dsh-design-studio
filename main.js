@@ -13,7 +13,7 @@
  *     源是 "null"，所以 picker 的父窗口白名单（应收源，且明确滤掉 'null'）拿不到它；
  *     预览 iframe 指向 http://127.0.0.1:<port>，清单 net.domains 已声明 127.0.0.1，
  *     宿主对该视图会话的出站策略才放行（预览页自己引的外网 CDN 会被拦）。
- *     点选结果回传（picker → 视图页）留待 V0.3 另做通道。
+ *     点选结果回传走预览服务器上的 HTTP 桥 /__dsh_design__/bridge（V0.3）。
  *
  * 注意（开发插件坑）：运行时不要往插件目录写任何文件。
  * PI-Desktop 的 DevPluginWatcher 盯着插件目录，写入会触发重载循环。
@@ -27,11 +27,14 @@ import { parseTarget, urlFor } from "./lib/core.js";
 
 const VIEW_ID = "studio";
 const TOOL_NAME = "preview_page";
+const SELECTION_TOOL_NAME = "read_selection";
 
 let hub = null;
 let current = null; // { key, file, url, origin }
 let lastError = "";
 let restoreTried = false; // 「上次打开的稿件」只在视图第一次问状态时恢复一次
+let selection = null; // 预览页里点选的元素（picker 的 picked 消息）
+let picking = false; // 点选模式是否开着
 
 function log(...args) {
   try {
@@ -58,6 +61,8 @@ function statePayload() {
     file: current ? current.file : "",
     origin: current ? current.origin : "",
     error: lastError,
+    picking,
+    selection,
   };
 }
 
@@ -129,6 +134,8 @@ async function openTarget(input) {
     const file = target.kind === "file" ? target.file : "";
     const url = urlFor(target, opened.origin);
     current = { key: opened.key, file, url, origin: opened.origin };
+    selection = null;
+    picking = false;
     lastError = "";
     log("opened", url);
     await rememberTarget(file);
@@ -138,6 +145,44 @@ async function openTarget(input) {
     log("open failed", lastError);
     return { ok: false, error: lastError };
   }
+}
+
+/** 预览页里的 picker 经 /__dsh_design__/bridge 报上来的消息 */
+function handlePageMessage(key, msg) {
+  if (!current || key !== current.key) return;
+  const type = String((msg && msg.type) || "");
+  if (type === "picked") {
+    const p = (msg && msg.payload) || {};
+    selection = {
+      at: Date.now(),
+      kind: p.kind || "element",
+      name: p.name || "",
+      selector: p.selector || "",
+      text: p.text || "",
+      html: p.html || "",
+      rect: p.rect || null,
+      styles: p.styles || {},
+      source: p.source || null,
+      ...(Array.isArray(p.elements) ? { elements: p.elements.slice(0, 10) } : {}),
+      href: p.href || "",
+      title: p.title || "",
+      viewport: p.viewport || null,
+    };
+    picking = false;
+    // 这边没有上游的元素操作条，点完就退出 picker 的选择态，让预览页恢复可交互
+    if (hub) hub.postToPage(current.key, { dshDesign: 1, type: "cancel" });
+    log("picked", selection.name || selection.kind);
+    return;
+  }
+  if (type === "selNone") {
+    selection = null;
+    return;
+  }
+  if (type === "cancelled") {
+    picking = false;
+    return;
+  }
+  if (type === "ready") log("page ready", msg.err || "");
 }
 
 /** 唤起右侧「视界」视图并把预览地址交给它（不打 sessionId，交给宿主用当前可见会话）。 */
@@ -183,6 +228,39 @@ function toolDescriptor() {
   };
 }
 
+function selectionToolDescriptor() {
+  return {
+    name: SELECTION_TOOL_NAME,
+    description:
+      "Return the element the user just picked in the Vision Studio preview (name, CSS selector, text, rect, key styles, source location). Call it when the user says \"this element\" after clicking in the preview.",
+    risk: "low",
+    schema: {
+      type: "object",
+      properties: {
+        clear: { type: "boolean", description: "Clear the stored selection after reading it." },
+      },
+    },
+    execute: executeSelectionTool,
+  };
+}
+
+async function executeSelectionTool(args, ctx) {
+  if (ctx && ctx.signal && ctx.signal.aborted) {
+    const error = new Error("read_selection aborted");
+    error.code = "TOOL_ABORTED";
+    throw error;
+  }
+  if (!selection) {
+    return {
+      ok: false,
+      error: "预览里还没有选中元素：让用户在「视界设计工作台」视图里点「点选」，再在预览页点一下要改的元素",
+    };
+  }
+  const out = { ok: true, selection, url: current ? current.url : "" };
+  if (args && args.clear === true) selection = null;
+  return out;
+}
+
 async function executePreviewTool(args, ctx) {
   if (ctx && ctx.signal && ctx.signal.aborted) {
     const error = new Error("preview_page aborted");
@@ -207,26 +285,34 @@ async function executePreviewTool(args, ctx) {
   };
 }
 
-async function registerTool() {
+function registeredTools() {
+  return [toolDescriptor(), selectionToolDescriptor()];
+}
+
+async function registerTools() {
   try {
     if (!pi.agent || typeof pi.agent.registerTool !== "function") {
       log("agent.registerTool unavailable; skipping tool registration");
       return;
     }
-    await pi.agent.registerTool(toolDescriptor());
-    log("tool registered", TOOL_NAME);
+    for (const descriptor of registeredTools()) {
+      await pi.agent.registerTool(descriptor);
+      log("tool registered", descriptor.name);
+    }
   } catch (error) {
-    log("registerTool failed", error);
+    log("registerTools failed", error);
   }
 }
 
-async function unregisterTool() {
+async function unregisterTools() {
   try {
     if (pi.agent && typeof pi.agent.unregisterTool === "function") {
-      await pi.agent.unregisterTool(TOOL_NAME);
+      for (const descriptor of registeredTools()) {
+        await pi.agent.unregisterTool(descriptor.name);
+      }
     }
   } catch (error) {
-    log("unregisterTool failed", error);
+    log("unregisterTools failed", error);
   }
 }
 
@@ -234,16 +320,17 @@ export async function onLoad() {
   hub = createHub({
     log: (...args) => log(...args),
     // 视图页是 file://（源 "null"），picker 的父窗口白名单滤掉 'null'，这里给不出可用源；
-    // 点选回传待 V0.3 另做通道。DESKTOP_ORIGIN 由上游 createHub 自带。
+    // 点选回传改走预览服务器上的 /__dsh_design__/bridge（见 onPageMessage）。
     parents: () => [],
     onChange: (key) => log("changed", key),
+    onPageMessage: handlePageMessage,
   });
-  await registerTool();
+  await registerTools();
   log("loaded");
 }
 
 export async function onUnload() {
-  await unregisterTool();
+  await unregisterTools();
   try {
     if (hub) hub.closeAll();
   } catch (error) {
@@ -251,6 +338,8 @@ export async function onUnload() {
   }
   hub = null;
   current = null;
+  selection = null;
+  picking = false;
   log("unloaded");
 }
 
@@ -263,6 +352,26 @@ export async function onPanelInvoke(channel, payload) {
         const remembered = await readRememberedTarget();
         if (remembered) await openTarget(remembered);
       }
+      return statePayload();
+    }
+
+    if (channel === "vision.pick") {
+      if (!hub || !current) return { ok: false, error: "还没有打开的预览" };
+      const queued = hub.postToPage(current.key, { dshDesign: 1, type: "pick", select: true, hint: true });
+      if (!queued) return { ok: false, error: "预览服务不可用" };
+      picking = true;
+      selection = null;
+      return statePayload();
+    }
+
+    if (channel === "vision.pickCancel") {
+      if (hub && current) hub.postToPage(current.key, { dshDesign: 1, type: "cancel" });
+      picking = false;
+      return statePayload();
+    }
+
+    if (channel === "vision.selClear") {
+      selection = null;
       return statePayload();
     }
 
@@ -280,6 +389,8 @@ export async function onPanelInvoke(channel, payload) {
         }
       }
       current = null;
+      selection = null;
+      picking = false;
       lastError = "";
       await rememberTarget("");
       return statePayload();

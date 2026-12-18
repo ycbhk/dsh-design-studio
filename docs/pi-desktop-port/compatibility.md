@@ -152,3 +152,32 @@
 自测 30/30（新增：相对路径失败提示、`last-preview.json` 落在数据目录、新进程 import 后 `vision.state` 能恢复上次预览）。`PluginCheck` 仍只报 `net.local-domain` 与 `permission.high-risk` 两条警告。
 
 补丁（V0.2.2）：宿主热重载会换端口，已经开着的视图 iframe 就指向死端口，`vision.state` 也不会再被调用。视图现在每 4 秒（`document.hidden` 时跳过）问一次 `vision.state`：插件进程里还有 `current` 就对齐地址，没有就把 `last-preview.json` 里的稿件接回来（每轮进程只恢复一次）；插件重载瞬间的调用失败直接忽略，下一轮重试。
+
+## 10. V0.3：点选元素回传（已落地）
+
+为什么不能直接复用上游的 `postMessage`：见 §8——视图页是 `file://`（源 `"null"`），`lib/picker.js` 的父窗口白名单明确滤掉 `'null'`，预览页里的 picker 拿不到视图页这个「父窗口」。跨源又读不到预览页的 DOM。
+
+方案：把回传挂到预览服务器上的一条 HTTP 桥 `/__dsh_design__/bridge`（与预览页同源，不受视图 egress 策略影响），插件进程在中间转发给视图（`vision.state`）和 Agent（`read_selection`）。
+
+- `lib/serve.js`：`createHub` 新增 `onPageMessage = () => {}`。
+  - `postToPage(key, msg)`：给该 entry 排一条下行指令（`seq` 自增，队列上限 50，TTL 15s）。
+  - `pageBridge(req, res, entry)`：`GET ?since=N` → `{ next, messages }`；`POST` 收 `{ dshDesign: 1, batch: [...] }`（≤ 256 KiB），逐条丢掉 `dshDesign !== 1` 的，其余调 `onPageMessage(entry.key, raw)`，回 204。
+  - 路由：`pathname === INTERNAL + 'bridge'` 走 `pageBridge`；hub 返回对象多一个 `postToPage`。
+- `lib/picker.js`：注入 cfg 加 `bridge: 'server'`（`lib/serve.js` 的 `picker()` 注入器里配）。
+  - `BRIDGE = cfg.bridge === 'server' ? '/__dsh_design__/bridge' : ''`。
+  - `post(msg)` 在桥模式下走 `bridgePost(msg)`：补上 `dshDesign: 1`，攒 100ms 批量 POST 一次。
+  - 下行：400ms 轮询 `GET ?since=`，取到的指令交给 `dispatchPageMessage(d)`（从原 `message` 监听器里抽出来的同一个函数），所以 `pick` / `cancel` / `selAct` … 行为与上游一致；原来的 `message` 监听器保留（DSH 里照旧）。
+- `main.js`：
+  - `onPageMessage(key, msg)`：只认当前 entry。`picked` 存 `selection`（`kind/name/selector/text/html/rect/styles/source/elements/href/title/viewport`）并置 `picking=false`，同时给页面补一条 `cancel` 让 picker 退出选择态——PI 这边没有上游的元素操作条，点一次就收工，预览页恢复可交互；`selNone` 清 `selection`；`cancelled` 清 `picking`。
+  - `vision.state` 多了 `picking` 与 `selection`；`vision.open`、`vision.close`、`onUnload` 都清空它们。
+  - 新面板通道：`vision.pick`（`postToPage({ dshDesign: 1, type: 'pick', select: true, hint: true })`）、`vision.pickCancel`（`{ type: 'cancel' }`）、`vision.selClear`。
+  - 新工具 `read_selection`（`risk: low`，schema `{ clear?: boolean }`，宿主名 `plugin_local_vision_studio_read_selection`）：返回 `{ ok, url, selection }`；没有选中时返回中文提示让用户先点视图里的「点选」；`clear: true` 读完清掉。
+- `views/index.html`：header 多一个「点选 / 取消点选」按钮（没有预览时禁用）；选中时在工具条下方显示 `name + selector + 文本` 和「清除」；`syncState` 轮询 4s → 1.5s，顺带同步 `picking` / `selection`。
+
+限制与注意：
+
+- 只真机验证了本地 `http://127.0.0.1` 预览；远程开发服务器/设计库走同一套桥也应成立，但没验证。
+- 拖框区域会回 `kind: 'region'` + `elements`（只留前 10 个）。
+- `read_selection` 与 `preview_page` 一样在 `plan` / `goal` 模式被宿主拒绝（未开 `planSafeActions`）。
+
+验证：`studio-selftest.mjs` 47/47 —— 新增两工具注册/注销、manifest 对**全部**工具逐字比对、桥 POST/GET 与 `since` 游标、`vision.pick`/`pickCancel` 排队、`picked` 落到 `vision.state`、`read_selection` 返回与 `clear`、`selNone`、缺 `dshDesign` 标记被丢弃、`vision.close` 清 `selection`/`picking`。`PluginCheck` 仍只有 `net.local-domain` 与 `permission.high-risk` 两条警告。
